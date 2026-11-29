@@ -1,20 +1,23 @@
-import keras
 import os
+import shutil
+from keras.callbacks import Callback
 
 
-class Activation_logger(keras.callbacks.Callback):
-    def __init__(self, keras_model=None, file_name='model.weights.h5'):
-        self.keras_model = keras_model
-        self.max_categorical_accuracy = 0.0
+class Activation_logger(Callback):
+    def __init__(self, file_name='model_.weights.h5', initial_best_loss=float('inf')):
+        super().__init__()
         self.file_name = file_name
+        self.best_loss = initial_best_loss
 
     def on_epoch_end(self, epoch, logs=None):
-        if logs:
-            if logs.get('categorical_accuracy') > self.max_categorical_accuracy:
-                self.max_categorical_accuracy = logs.get('categorical_accuracy')
-                if os.path.isfile(self.file_name): os.rename(self.file_name, self.file_name + '.backup')
-                self.keras_model.save_weights(self.file_name, overwrite=True)
-
-
-if __name__ == '__main__':
-    pass
+        logs = logs or {}
+        loss = logs.get('loss')
+        if loss is not None and loss < self.best_loss:
+            print(f'\nLoss verbessert ({self.best_loss:.4f} -> {loss:.4f}), speichere Backup-Gewichte...')
+            self.best_loss = loss
+            if os.path.exists(self.file_name):
+                try:
+                    os.replace(self.file_name, self.file_name + '_backup')
+                except OSError:
+                    shutil.copy2(self.file_name, self.file_name + '_backup')
+            self.model.save_weights(self.file_name)
