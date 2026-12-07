@@ -11,6 +11,7 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.pkl
+config
 
 corpus/
 chroma_matches/
