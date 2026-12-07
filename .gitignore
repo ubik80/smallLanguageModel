@@ -1,19 +1,16 @@
-# Virtual Environment & IDE
 .venv/
 venv/
 .idea/
 __pycache__/
 *.py[cod]
 
-# Große Modelldateien & Checkpoints
 *.h5
 *.keras
 *.weights.h5
-
-# Lokale Datenbanken & Korpus-Daten
 *.db
 *.sqlite
 *.sqlite3
+*.pkl
 
 corpus/
 chroma_matches/
