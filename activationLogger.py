@@ -1,9 +1,9 @@
 import os
 import shutil
-from keras.callbacks import Callback
+from tensorflow.keras.callbacks import Callback
 
 
-class Activation_logger(Callback):
+class ActivationLogger(Callback):
     def __init__(self, file_name='model_.weights.h5', initial_best_loss=float('inf')):
         super().__init__()
         self.file_name = file_name

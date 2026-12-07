@@ -1,9 +1,8 @@
-import numpy as np
 import pickle
-import tiktoken
 import random
-from sqlalchemy import func
-from database_read_write import Sentence, Context, get_sqlite_session
+import numpy as np
+import tiktoken
+from database_read_write import Context, Sentence, get_sqlite_session
 
 
 class DataGenerator:
@@ -26,10 +25,28 @@ class DataGenerator:
         self.eos_id = self.tkn_to_idx["<EOS>"]
         self.sep_id = self.tkn_to_idx["<SEP>"]
 
-        self.corpus_session = get_sqlite_session('corpus')
-        self.matches_session = get_sqlite_session('chroma_matches')
+        # Daten einmalig in den RAM laden für maximale Trainingsgeschwindigkeit
+        corpus_session = get_sqlite_session('corpus')
+        all_sentences = corpus_session.query(Sentence.id, Sentence.book_id, Sentence.sentence).all()
+        corpus_session.close()
 
-        self.max_id = self.corpus_session.query(func.max(Sentence.id)).scalar() or 0
+        matches_session = get_sqlite_session('chroma_matches')
+        all_contexts = matches_session.query(Context.sentence_id, Context.context).all()
+        matches_session.close()
+
+        self.sentences = {sid: (book_id, text) for sid, book_id, text in all_sentences if text}
+        self.contexts = {sid: ctx for sid, ctx in all_contexts if ctx}
+
+        # Nur gültige Start-IDs zulassen, bei denen der Nachfolgesatz im selben Buch liegt
+        self.valid_sids = [
+            sid for sid, (book_id, _) in self.sentences.items()
+            if (sid + 1) in self.sentences and self.sentences[sid + 1][0] == book_id
+        ]
+
+        if not self.valid_sids:
+            raise RuntimeError("Keine gültigen Satzpaare gefunden. Datenbanken prüfen!")
+
+        print(f"DataGenerator bereit: {len(self.valid_sids)} gültige Trainingspaare geladen.")
 
     def encode_text(self, text):
         if not text:
@@ -37,32 +54,19 @@ class DataGenerator:
         tids = self.bpe.encode(text)
         return [self.tkn_to_idx.get(tid, self.unk_id) for tid in tids]
 
-    def get_sentence_text(self, sid):
-        if sid is None or sid <= 0 or sid > self.max_id:
-            return ""
-        res = self.corpus_session.query(Sentence.sentence).filter(Sentence.id == sid).first()
-        return res[0] if res and res[0] else ""
-
-    def get_context_text(self, sid):
-        res = self.matches_session.query(Context.context).filter(Context.sentence_id == sid).first()
-        return res[0] if res and res[0] else ""
-
     def generate_batches(self):
         while True:
             enc_batch = np.full((self.batch_size, self.max_enc_len), self.pad_id, dtype=np.int32)
             dec_in_batch = np.full((self.batch_size, self.max_dec_len), self.pad_id, dtype=np.int32)
             dec_out_batch = np.full((self.batch_size, self.max_dec_len), -100, dtype=np.int32)
 
-            b = 0
-            while b < self.batch_size:
-                sid = random.randint(1, self.max_id - 1)
-                curr_text = self.get_sentence_text(sid)
-                next_text = self.get_sentence_text(sid + 1)
+            batch_sids = random.choices(self.valid_sids, k=self.batch_size)
 
-                if not curr_text or not next_text:
-                    continue
+            for b, sid in enumerate(batch_sids):
+                curr_text = self.sentences[sid][1]
+                next_text = self.sentences[sid + 1][1]
 
-                context_text = self.get_context_text(sid)
+                context_text = self.contexts.get(sid, "")
                 context_tokens = []
                 if context_text:
                     c_tokens = self.encode_text(context_text)[:(self.max_enc_len // 2) - 1]
@@ -78,6 +82,5 @@ class DataGenerator:
 
                 dec_in_batch[b, :len(dec_in)] = dec_in
                 dec_out_batch[b, :len(dec_out)] = dec_out
-                b += 1
 
             yield (enc_batch, dec_in_batch), dec_out_batch

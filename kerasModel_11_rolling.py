@@ -116,7 +116,11 @@ class TransformerDecoderBlock(layers.Layer):
         self.dropout_rate = dropout
 
     def call(self, inputs, enc_outputs, training=False, mask=None, enc_mask=None):
-        attn1 = self.self_att(inputs, inputs, use_causal_mask=True, training=training)
+        # Padding-Maske für den Decoder ergänzen
+        self_mask = mask[:, tf.newaxis, :] if mask is not None else None
+        attn1 = self.self_att(
+            inputs, inputs, attention_mask=self_mask, use_causal_mask=True, training=training
+        )
         attn1 = self.dropout1(attn1, training=training)
         out1 = self.layernorm1(inputs + attn1)
 
@@ -219,7 +223,10 @@ if __name__ == "__main__":
             total_loss += float(loss)
             total_acc += float(acc)
             if (step + 1) % 100 == 0:
-                print(f"Epoch {epoch+1}/{EPOCHS} | Step {step+1}/{STEPS_PER_EPOCH} | Loss: {total_loss/(step+1):.4f} | Acc: {total_acc/(step+1):.4f}")
+                print(
+                    f"Epoch {epoch+1}/{EPOCHS} | Step {step+1}/{STEPS_PER_EPOCH} | "
+                    f"Loss: {total_loss/(step+1):.4f} | Acc: {total_acc/(step+1):.4f}"
+                )
 
         model.save(MODEL_PATH)
         with open(STATE_PATH, "w") as f:

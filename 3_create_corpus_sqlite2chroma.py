@@ -16,25 +16,25 @@ client = chromadb.PersistentClient(path="chroma", settings=chromadb.Settings(all
 client.reset()
 collection = client.create_collection("sentences")
 
-max_id = corpus_session.query(func.max(Sentence.id)).one()[0]
+max_id = corpus_session.query(func.max(Sentence.id)).scalar()
 if not max_id:
     raise RuntimeError("Die Datenbank 'corpus' ist leer.")
 
-start_id = 1
-while True:
-    end_id = start_id + 1000
+batch_size = 1000
+for start_id in range(1, max_id + 1, batch_size):
+    end_id = start_id + batch_size
     from_db = corpus_session.query(Sentence).filter(
         and_(Sentence.id >= start_id, Sentence.id < end_id)
     ).all()
-    start_id = end_id
-    if len(from_db) == 0:
-        break
+
+    if not from_db:
+        continue
 
     sentences = [normalize_for_chroma(s.sentence) for s in from_db]
     ids = [str(s.id) for s in from_db]
 
     collection.add(documents=sentences, ids=ids)
-    print(f'{min(100.0, (start_id - 1) / max_id * 100):.2f}%')
+    print(f'{min(100.0, (end_id - 1) / max_id * 100):.2f}%')
 
 corpus_session.close()
 print('ChromaDB erfolgreich aufgebaut.')
