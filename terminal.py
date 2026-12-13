@@ -3,6 +3,7 @@ os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 
 import re
 import pickle
+from collections import deque
 import numpy as np
 import tensorflow as tf
 from tensorflow import keras
@@ -26,7 +27,6 @@ eos_id = tkn_to_idx["<EOS>"]
 sep_id = tkn_to_idx["<SEP>"]
 
 SPECIAL_BLOCK_IDS = np.array([pad_id, cls_id, unk_id, sos_id, sep_id], dtype=np.int32)
-
 bpe = tiktoken.get_encoding("p50k_base")
 
 custom_objects = {
@@ -51,7 +51,6 @@ def fast_forward(enc_in, dec_in):
     return model([enc_in, dec_in], training=False)
 
 
-# Graph einmalig beim Start kompilieren (Warm-up)
 _dummy_enc = tf.fill([1, MAX_ENC_LEN], tf.constant(pad_id, dtype=tf.int32))
 _dummy_dec = tf.fill([1, MAX_DEC_LEN], tf.constant(pad_id, dtype=tf.int32))
 _ = fast_forward(_dummy_enc, _dummy_dec)
@@ -69,7 +68,7 @@ def encode_text(text):
     return [tkn_to_idx.get(tid, unk_id) for tid in tids]
 
 
-def sample_top_p(logits, generated_ids, temperature=0.8, top_p=0.9, repetition_penalty=1.2):
+def sample_top_p(logits, generated_ids, temperature=0.55, top_p=0.85, repetition_penalty=1.25):
     logits = np.array(logits, dtype=np.float64)
 
     if generated_ids:
@@ -96,53 +95,72 @@ def sample_top_p(logits, generated_ids, temperature=0.8, top_p=0.9, repetition_p
     return int(np.random.choice(top_indices, p=top_probs))
 
 
-def generate_response(user_input):
-    clean_input = normalize_for_chroma(user_input)
-    results = collection.query(query_texts=[clean_input], n_results=3)
-    retrieved_docs = results["documents"][0] if results and results["documents"] else []
+class MurakamiChatSession:
+    def __init__(self, max_turns=4):
+        # Speichert die letzten N Nachrichten (User + Bot)
+        self.history = deque(maxlen=max_turns * 2)
 
-    context_str = ' '.join(retrieved_docs)
-    context_tokens = []
-    if context_str:
-        c_tokens = encode_text(context_str)[:(MAX_ENC_LEN // 2) - 1]
-        context_tokens = c_tokens + [sep_id]
+    def reply(self, user_input, temperature=0.55):
+        clean_input = normalize_for_chroma(user_input)
 
-    question_tokens = encode_text(clean_input)
-    enc_seq = (context_tokens + question_tokens)[:MAX_ENC_LEN - 1] + [cls_id]
+        # 1. Passende Murakami-Stimmung/Zitate aus ChromaDB holen (max. 2 Sätze)
+        results = collection.query(query_texts=[clean_input], n_results=2)
+        retrieved_docs = results["documents"][0] if results and results["documents"] else []
+        vibe_str = ' '.join(retrieved_docs)
 
-    enc_np = np.full((1, MAX_ENC_LEN), pad_id, dtype=np.int32)
-    enc_np[0, :len(enc_seq)] = enc_seq
-    enc_tensor = tf.constant(enc_np, dtype=tf.int32)
+        # 2. Gesprächsverlauf + aktuelle Eingabe zusammenbauen
+        self.history.append(clean_input)
+        dialogue_str = ' '.join(self.history)
 
-    dec_np = np.full((1, MAX_DEC_LEN), pad_id, dtype=np.int32)
-    dec_np[0, 0] = sos_id
+        vibe_tokens = encode_text(vibe_str)[:40] if vibe_str else []
+        dialogue_tokens = encode_text(dialogue_str)[-(MAX_ENC_LEN - len(vibe_tokens) - 2):]
 
-    generated_model_ids = []
-    for step in range(MAX_DEC_LEN - 1):
-        dec_tensor = tf.constant(dec_np, dtype=tf.int32)
-        logits_all = fast_forward(enc_tensor, dec_tensor).numpy()
-        logits = logits_all[0, step]
+        enc_seq = (vibe_tokens + [sep_id] if vibe_tokens else []) + dialogue_tokens + [cls_id]
 
-        next_id = sample_top_p(logits, generated_model_ids)
-        if next_id == eos_id:
-            break
-        generated_model_ids.append(next_id)
-        dec_np[0, step + 1] = next_id
+        enc_np = np.full((1, MAX_ENC_LEN), pad_id, dtype=np.int32)
+        enc_np[0, :len(enc_seq)] = enc_seq
+        enc_tensor = tf.constant(enc_np, dtype=tf.int32)
 
-    tiktoken_ids = [
-        idx_to_tkn[mid] for mid in generated_model_ids
-        if isinstance(idx_to_tkn.get(mid), int)
-    ]
-    return bpe.decode(tiktoken_ids).strip()
+        dec_np = np.full((1, MAX_DEC_LEN), pad_id, dtype=np.int32)
+        dec_np[0, 0] = sos_id
+
+        generated_model_ids = []
+        for step in range(MAX_DEC_LEN - 1):
+            dec_tensor = tf.constant(dec_np, dtype=tf.int32)
+            logits_all = fast_forward(enc_tensor, dec_tensor).numpy()
+            logits = logits_all[0, step]
+
+            next_id = sample_top_p(logits, generated_model_ids, temperature=temperature)
+            if next_id == eos_id:
+                break
+            generated_model_ids.append(next_id)
+            dec_np[0, step + 1] = next_id
+
+        tiktoken_ids = [
+            idx_to_tkn[mid] for mid in generated_model_ids
+            if isinstance(idx_to_tkn.get(mid), int)
+        ]
+        bot_reply = bpe.decode(tiktoken_ids).strip()
+
+        # Bot-Antwort ebenfalls im Verlauf speichern
+        if bot_reply:
+            self.history.append(bot_reply)
+
+        return bot_reply
 
 
 if __name__ == "__main__":
-    print("Chat bereit! ('exit' zum Beenden)")
+    chat = MurakamiChatSession(max_turns=4)
+    print("Murakami-Chat bereit! ('exit' zum Beenden, '/reset' für neues Gespräch)")
     while True:
         user_text = input("\nDu: ").strip()
         if user_text.lower() in ("exit", "quit"):
             break
+        if user_text.lower() == "/reset":
+            chat.history.clear()
+            print("--- Gedächtnis gelöscht ---")
+            continue
         if not user_text:
             continue
-        answer = generate_response(user_text)
+        answer = chat.reply(user_text, temperature=0.55)
         print(f"Bot: {answer}")
