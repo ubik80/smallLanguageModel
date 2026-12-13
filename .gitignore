@@ -11,6 +11,8 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.pkl
+train_state.json
+requirements_old.txt
 config
 
 corpus/
