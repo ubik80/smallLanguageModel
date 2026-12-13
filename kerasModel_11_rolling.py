@@ -23,7 +23,7 @@ NUM_LAYERS = 4
 DROPOUT = 0.1
 BATCH_SIZE = 32
 STEPS_PER_EPOCH = 500
-EPOCHS = 20
+EPOCHS = 1000
 
 MODEL_PATH = "model_11.keras"
 STATE_PATH = "train_state.json"
