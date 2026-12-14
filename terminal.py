@@ -171,3 +171,4 @@ if __name__ == "__main__":
             continue
         answer = chat.reply(user_text, temperature=0.55)
         print(f"Bot: {answer}")
+        
