@@ -1,9 +1,11 @@
+# Umgebungen & IDE
 .venv/
 venv/
 .idea/
 __pycache__/
 *.py[cod]
 
+# Modellgewichte & Datenbanken standardmäßig ignorieren
 *.h5
 *.keras
 *.weights.h5
@@ -12,15 +14,20 @@ __pycache__/
 *.sqlite3
 *.pkl
 *.json
-train_state.json
 requirements_old.txt
 config
 
+# Rohdaten & Trainingsordner ignorieren
 corpus/
 chroma_matches/
 backup/
 books/
-chroma/
 db/
 sentences/
 
+# --- AUSNAHMEN FÜR TERMINAL.PY (werden ins Repo aufgenommen) ---
+!model_11_tied.keras
+!corpus_dicts.pkl
+!chroma/
+!chroma/**
+!chroma/*.sqlite3
