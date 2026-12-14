@@ -11,6 +11,7 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.pkl
+*.json
 train_state.json
 requirements_old.txt
 config
