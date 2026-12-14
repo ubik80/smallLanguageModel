@@ -9,10 +9,16 @@ import tensorflow as tf
 from tensorflow import keras
 import tiktoken
 import chromadb
-from kerasModel_11_rolling import PositionalEmbedding, TransformerEncoderBlock, TransformerDecoderBlock
+from kerasModel_11_rolling import (
+    PositionalEncoding,
+    TiedOutputProjection,
+    TransformerEncoderBlock,
+    TransformerDecoderBlock,
+)
 
 MAX_ENC_LEN = 128
 MAX_DEC_LEN = 48
+MODEL_PATH = "model_11_tied.keras"
 
 with open('corpus_dicts.pkl', 'rb') as f:
     dicts = pickle.load(f)
@@ -30,11 +36,12 @@ SPECIAL_BLOCK_IDS = np.array([pad_id, cls_id, unk_id, sos_id, sep_id], dtype=np.
 bpe = tiktoken.get_encoding("p50k_base")
 
 custom_objects = {
-    "PositionalEmbedding": PositionalEmbedding,
+    "PositionalEncoding": PositionalEncoding,
+    "TiedOutputProjection": TiedOutputProjection,
     "TransformerEncoderBlock": TransformerEncoderBlock,
     "TransformerDecoderBlock": TransformerDecoderBlock,
 }
-model = keras.models.load_model("model_11.keras", custom_objects=custom_objects, compile=False)
+model = keras.models.load_model(MODEL_PATH, custom_objects=custom_objects, compile=False)
 
 chroma_client = chromadb.PersistentClient(path="chroma")
 collection = chroma_client.get_collection("sentences")

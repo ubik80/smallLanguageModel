@@ -25,37 +25,57 @@ BATCH_SIZE = 32
 STEPS_PER_EPOCH = 500
 EPOCHS = 1000
 
-MODEL_PATH = "model_11.keras"
-STATE_PATH = "train_state.json"
+MODEL_PATH = "model_11_tied.keras"
+STATE_PATH = "train_state_tied.json"
 
 
-class PositionalEmbedding(layers.Layer):
-    def __init__(self, max_len, vocab_size, embed_dim, **kwargs):
+class PositionalEncoding(layers.Layer):
+    """Addiert Positions-Embeddings zu bereits eingebetteten Token-Vektoren."""
+    def __init__(self, max_len, embed_dim, **kwargs):
         super().__init__(**kwargs)
-        self.token_emb = layers.Embedding(input_dim=vocab_size, output_dim=embed_dim, mask_zero=True)
         self.pos_emb = layers.Embedding(input_dim=max_len, output_dim=embed_dim)
         self.max_len = max_len
-        self.vocab_size = vocab_size
         self.embed_dim = embed_dim
 
-    def call(self, x):
-        seq_len = tf.shape(x)[1]
+    def call(self, embedded_tokens):
+        seq_len = tf.shape(embedded_tokens)[1]
         positions = tf.range(start=0, limit=seq_len, delta=1)
-        embedded_tokens = self.token_emb(x)
-        embedded_positions = self.pos_emb(positions)
-        return embedded_tokens + embedded_positions
-
-    def compute_mask(self, inputs, mask=None):
-        return self.token_emb.compute_mask(inputs)
+        # Skalierung mit sqrt(embed_dim) wie im Original-Transformer (wichtig bei Weight Tying)
+        scale = tf.math.sqrt(tf.cast(self.embed_dim, embedded_tokens.dtype))
+        return (embedded_tokens * scale) + self.pos_emb(positions)
 
     def get_config(self):
         config = super().get_config()
         config.update({
             "max_len": self.max_len,
-            "vocab_size": self.vocab_size,
             "embed_dim": self.embed_dim,
         })
         return config
+
+
+class TiedOutputProjection(layers.Layer):
+    """Berechnet die Output-Logits über die transponierte Matrix des geteilten Embedding-Layers."""
+    def __init__(self, shared_embedding_layer, **kwargs):
+        super().__init__(**kwargs)
+        self.shared_embedding_layer = shared_embedding_layer
+
+    def call(self, inputs):
+        # Gewichte in float32 casten für numerische Stabilität bei mixed_float16
+        inputs_f32 = tf.cast(inputs, tf.float32)
+        emb_weights = tf.cast(self.shared_embedding_layer.embeddings, tf.float32)
+        return tf.matmul(inputs_f32, emb_weights, transpose_b=True)
+
+    def get_config(self):
+        config = super().get_config()
+        config.update({
+            "shared_embedding_layer": keras.layers.serialize(self.shared_embedding_layer)
+        })
+        return config
+
+    @classmethod
+    def from_config(cls, config):
+        config["shared_embedding_layer"] = keras.layers.deserialize(config["shared_embedding_layer"])
+        return cls(**config)
 
 
 class TransformerEncoderBlock(layers.Layer):
@@ -116,7 +136,6 @@ class TransformerDecoderBlock(layers.Layer):
         self.dropout_rate = dropout
 
     def call(self, inputs, enc_outputs, training=False, mask=None, enc_mask=None):
-        # Padding-Maske für den Decoder ergänzen
         self_mask = mask[:, tf.newaxis, :] if mask is not None else None
         attn1 = self.self_att(
             inputs, inputs, attention_mask=self_mask, use_causal_mask=True, training=training
@@ -148,24 +167,40 @@ def build_model():
     enc_inputs = keras.Input(shape=(MAX_ENC_LEN,), dtype="int32", name="encoder_inputs")
     dec_inputs = keras.Input(shape=(MAX_DEC_LEN,), dtype="int32", name="decoder_inputs")
 
-    enc_emb_layer = PositionalEmbedding(MAX_ENC_LEN, VOCAB_SIZE, EMBED_DIM)
-    dec_emb_layer = PositionalEmbedding(MAX_DEC_LEN, VOCAB_SIZE, EMBED_DIM)
+    # 1. Ein einziger geteilter Token-Embedding-Layer für Encoder, Decoder und Output
+    shared_token_emb = layers.Embedding(
+        input_dim=VOCAB_SIZE,
+        output_dim=EMBED_DIM,
+        mask_zero=True,
+        name="shared_token_embedding"
+    )
 
-    x_enc = enc_emb_layer(enc_inputs)
-    enc_mask = enc_emb_layer.compute_mask(enc_inputs)
+    # 2. Getrennte Positions-Embeddings für unterschiedliche Sequenzlängen
+    enc_pos_enc = PositionalEncoding(MAX_ENC_LEN, EMBED_DIM, name="enc_pos_encoding")
+    dec_pos_enc = PositionalEncoding(MAX_DEC_LEN, EMBED_DIM, name="dec_pos_encoding")
 
-    for _ in range(NUM_LAYERS):
-        x_enc = TransformerEncoderBlock(EMBED_DIM, NUM_HEADS, FF_DIM, DROPOUT)(x_enc, mask=enc_mask)
+    # Encoder-Pfad
+    enc_tok = shared_token_emb(enc_inputs)
+    enc_mask = shared_token_emb.compute_mask(enc_inputs)
+    x_enc = enc_pos_enc(enc_tok)
 
-    x_dec = dec_emb_layer(dec_inputs)
-    dec_mask = dec_emb_layer.compute_mask(dec_inputs)
+    for i in range(NUM_LAYERS):
+        x_enc = TransformerEncoderBlock(EMBED_DIM, NUM_HEADS, FF_DIM, DROPOUT, name=f"enc_block_{i}")(
+            x_enc, mask=enc_mask
+        )
 
-    for _ in range(NUM_LAYERS):
-        x_dec = TransformerDecoderBlock(EMBED_DIM, NUM_HEADS, FF_DIM, DROPOUT)(
+    # Decoder-Pfad
+    dec_tok = shared_token_emb(dec_inputs)
+    dec_mask = shared_token_emb.compute_mask(dec_inputs)
+    x_dec = dec_pos_enc(dec_tok)
+
+    for i in range(NUM_LAYERS):
+        x_dec = TransformerDecoderBlock(EMBED_DIM, NUM_HEADS, FF_DIM, DROPOUT, name=f"dec_block_{i}")(
             x_dec, x_enc, mask=dec_mask, enc_mask=enc_mask
         )
 
-    outputs = layers.Dense(VOCAB_SIZE, dtype="float32", name="logits")(x_dec)
+    # 3. Geteilte Output-Projektion (Weight Tying)
+    outputs = TiedOutputProjection(shared_token_emb, name="logits")(x_dec)
     return keras.Model(inputs=[enc_inputs, dec_inputs], outputs=outputs)
 
 
@@ -179,7 +214,8 @@ def masked_accuracy(y_true, y_pred):
 
 if __name__ == "__main__":
     custom_objects = {
-        "PositionalEmbedding": PositionalEmbedding,
+        "PositionalEncoding": PositionalEncoding,
+        "TiedOutputProjection": TiedOutputProjection,
         "TransformerEncoderBlock": TransformerEncoderBlock,
         "TransformerDecoderBlock": TransformerDecoderBlock,
     }
@@ -196,6 +232,7 @@ if __name__ == "__main__":
     else:
         print("Kein gespeichertes Modell gefunden – initialisiere neues Modell...")
         model = build_model()
+        model.summary()
 
     optimizer = keras.optimizers.AdamW(learning_rate=3e-4, weight_decay=0.01, clipnorm=1.0)
     loss_fn = keras.losses.SparseCategoricalCrossentropy(from_logits=True, ignore_class=-100)
