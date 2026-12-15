@@ -2,6 +2,7 @@ import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 
 import re
+import json
 import pickle
 from collections import deque
 import numpy as np
@@ -19,6 +20,7 @@ from kerasModel_11_rolling import (
 MAX_ENC_LEN = 128
 MAX_DEC_LEN = 48
 MODEL_PATH = "model_11_tied.keras"
+STATE_PATH = "training_state.json"
 
 with open('corpus_dicts.pkl', 'rb') as f:
     dicts = pickle.load(f)
@@ -41,26 +43,44 @@ custom_objects = {
     "TransformerEncoderBlock": TransformerEncoderBlock,
     "TransformerDecoderBlock": TransformerDecoderBlock,
 }
-model = keras.models.load_model(MODEL_PATH, custom_objects=custom_objects, compile=False)
+
+
+def get_current_epoch():
+    if os.path.exists(STATE_PATH):
+        try:
+            with open(STATE_PATH, "r", encoding="utf-8") as f:
+                return json.load(f).get("epoch", "?")
+        except Exception:
+            pass
+    return "?"
+
+
+def build_inference_fn():
+    loaded_model = keras.models.load_model(
+        MODEL_PATH, custom_objects=custom_objects, compile=False
+    )
+
+    @tf.function(
+        input_signature=[
+            tf.TensorSpec(shape=[1, MAX_ENC_LEN], dtype=tf.int32),
+            tf.TensorSpec(shape=[1, MAX_DEC_LEN], dtype=tf.int32),
+        ],
+        jit_compile=False,
+    )
+    def fast_forward(enc_in, dec_in):
+        return loaded_model([enc_in, dec_in], training=False)
+
+    # Warmup, um Tracing-Verzögerung bei der ersten Nachricht zu vermeiden
+    _dummy_enc = tf.fill([1, MAX_ENC_LEN], tf.constant(pad_id, dtype=tf.int32))
+    _dummy_dec = tf.fill([1, MAX_DEC_LEN], tf.constant(pad_id, dtype=tf.int32))
+    _ = fast_forward(_dummy_enc, _dummy_dec)
+    return fast_forward
+
+
+fast_forward = build_inference_fn()
 
 chroma_client = chromadb.PersistentClient(path="chroma")
 collection = chroma_client.get_collection("sentences")
-
-
-@tf.function(
-    input_signature=[
-        tf.TensorSpec(shape=[1, MAX_ENC_LEN], dtype=tf.int32),
-        tf.TensorSpec(shape=[1, MAX_DEC_LEN], dtype=tf.int32),
-    ],
-    jit_compile=False,
-)
-def fast_forward(enc_in, dec_in):
-    return model([enc_in, dec_in], training=False)
-
-
-_dummy_enc = tf.fill([1, MAX_ENC_LEN], tf.constant(pad_id, dtype=tf.int32))
-_dummy_dec = tf.fill([1, MAX_DEC_LEN], tf.constant(pad_id, dtype=tf.int32))
-_ = fast_forward(_dummy_enc, _dummy_dec)
 
 
 def normalize_for_chroma(text: str) -> str:
@@ -71,6 +91,8 @@ def normalize_for_chroma(text: str) -> str:
 
 
 def encode_text(text):
+    if not text:
+        return []
     tids = bpe.encode(text)
     return [tkn_to_idx.get(tid, unk_id) for tid in tids]
 
@@ -103,26 +125,39 @@ def sample_top_p(logits, generated_ids, temperature=0.55, top_p=0.85, repetition
 
 
 class MurakamiChatSession:
-    def __init__(self, max_turns=4):
-        # Speichert die letzten N Nachrichten (User + Bot)
+    def __init__(self, max_turns=2, debug=False):
         self.history = deque(maxlen=max_turns * 2)
+        self.debug = debug
 
     def reply(self, user_input, temperature=0.55):
         clean_input = normalize_for_chroma(user_input)
-
-        # 1. Passende Murakami-Stimmung/Zitate aus ChromaDB holen (max. 2 Sätze)
-        results = collection.query(query_texts=[clean_input], n_results=2)
-        retrieved_docs = results["documents"][0] if results and results["documents"] else []
-        vibe_str = ' '.join(retrieved_docs)
-
-        # 2. Gesprächsverlauf + aktuelle Eingabe zusammenbauen
         self.history.append(clean_input)
-        dialogue_str = ' '.join(self.history)
 
-        vibe_tokens = encode_text(vibe_str)[:40] if vibe_str else []
-        dialogue_tokens = encode_text(dialogue_str)[-(MAX_ENC_LEN - len(vibe_tokens) - 2):]
+        # 1. ChromaDB-Suche nutzt den kurzen Verlauf + aktuelle Eingabe für thematische Treffer
+        search_query = ' '.join(self.history)
+        results = collection.query(query_texts=[search_query], n_results=3)
+        retrieved_docs = results["documents"][0] if results and results["documents"] else []
+        distances = results["distances"][0] if results and results.get("distances") else []
+        context_text = ' '.join(retrieved_docs)
 
-        enc_seq = (vibe_tokens + [sep_id] if vibe_tokens else []) + dialogue_tokens + [cls_id]
+        # 2. Exakte Token-Formatierung wie im DataGenerator:
+        # [Context (max. 63 Tokens)] + <SEP> + [aktueller Satz] + <CLS>
+        context_tokens = []
+        if context_text:
+            c_tokens = encode_text(context_text)[:(MAX_ENC_LEN // 2) - 1]
+            context_tokens = c_tokens + [sep_id]
+
+        curr_tokens = encode_text(clean_input)
+        enc_seq = (context_tokens + curr_tokens)[:MAX_ENC_LEN - 1] + [cls_id]
+
+        if self.debug:
+            unk_count = enc_seq.count(unk_id)
+            print("\n[DEBUG]")
+            print(f"  Chroma-Query : {search_query}")
+            for i, doc in enumerate(retrieved_docs):
+                dist_str = f" (Distanz: {distances[i]:.4f})" if i < len(distances) else ""
+                print(f"  Treffer {i+1}{dist_str}: {doc}")
+            print(f"  Encoder-Tokens: {len(enc_seq)}/{MAX_ENC_LEN} (Kontext: {max(0, len(context_tokens)-1)}, Input: {len(curr_tokens)}, <UNK>: {unk_count})")
 
         enc_np = np.full((1, MAX_ENC_LEN), pad_id, dtype=np.int32)
         enc_np[0, :len(enc_seq)] = enc_seq
@@ -149,7 +184,6 @@ class MurakamiChatSession:
         ]
         bot_reply = bpe.decode(tiktoken_ids).strip()
 
-        # Bot-Antwort ebenfalls im Verlauf speichern
         if bot_reply:
             self.history.append(bot_reply)
 
@@ -157,17 +191,35 @@ class MurakamiChatSession:
 
 
 if __name__ == "__main__":
-    chat = MurakamiChatSession(max_turns=4)
-    print("Murakami-Chat bereit! ('exit' zum Beenden, '/reset' für neues Gespräch)")
+    chat = MurakamiChatSession(max_turns=2, debug=False)
+    print(f"Murakami-Chat bereit! (Geladener Stand: Epoche {get_current_epoch()})")
+    print("Befehle: '/debug' (Debug-Modus an/aus), '/reload' (Checkpoint laden), '/reset' (Gedächtnis löschen), 'exit' (Beenden)")
+
     while True:
         user_text = input("\nDu: ").strip()
-        if user_text.lower() in ("exit", "quit"):
+        cmd = user_text.lower()
+
+        if cmd in ("exit", "quit"):
             break
-        if user_text.lower() == "/reset":
+        if cmd == "/debug":
+            chat.debug = not chat.debug
+            status = "AKTIVIERT" if chat.debug else "DEAKTIVIERT"
+            print(f"--- Debug-Modus {status} ---")
+            continue
+        if cmd == "/reset":
             chat.history.clear()
             print("--- Gedächtnis gelöscht ---")
             continue
+        if cmd == "/reload":
+            print("--- Lade Modell-Checkpoint neu... ---")
+            try:
+                fast_forward = build_inference_fn()
+                print(f"--- Erfolgreich aktualisiert (Stand: Epoche {get_current_epoch()}) ---")
+            except Exception as e:
+                print(f"--- Fehler beim Neuladen (evtl. wird gerade gespeichert): {e} ---")
+            continue
         if not user_text:
             continue
+
         answer = chat.reply(user_text, temperature=0.55)
         print(f"Bot: {answer}")
