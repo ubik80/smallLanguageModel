@@ -24,15 +24,7 @@ collection = chroma_client.get_or_create_collection(name='sentences')
 if collection.count() == 0:
     raise RuntimeError("ChromaDB 'sentences' ist leer. Bitte zuerst Schritt 3 ausführen.")
 
-config_file = 'config'
-if os.path.exists(config_file):
-    with open(config_file, 'rb') as file:
-        max_id = pickle.load(file)
-else:
-    max_id = corpus_session.query(func.max(Sentence.id)).scalar() or 0
-    with open(config_file, 'wb') as file:
-        pickle.dump(max_id, file)
-
+max_id = corpus_session.query(func.max(Sentence.id)).scalar() or 0
 print(f'Maximale Satz-ID: {max_id}')
 
 batch_size = 500
