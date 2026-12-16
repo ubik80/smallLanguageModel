@@ -10,12 +10,13 @@ import tensorflow as tf
 from tensorflow import keras
 import tiktoken
 import chromadb
-from kerasModel_11_rolling import (
-    PositionalEncoding,
-    TiedOutputProjection,
-    TransformerEncoderBlock,
-    TransformerDecoderBlock,
-)
+import importlib
+
+train_mod = importlib.import_module("5_train_model")
+PositionalEncoding = train_mod.PositionalEncoding
+TiedOutputProjection = train_mod.TiedOutputProjection
+TransformerEncoderBlock = train_mod.TransformerEncoderBlock
+TransformerDecoderBlock = train_mod.TransformerDecoderBlock
 
 MAX_ENC_LEN = 128
 MAX_DEC_LEN = 48
