@@ -8,8 +8,10 @@ import tensorflow as tf
 from tensorflow import keras
 import chromadb
 from constants import (
+    CHROMA_CANDIDATE_RESULTS,
     CHROMA_COLLECTION_NAME,
     CHROMA_PATH,
+    CORPUS_DB_NAME,
     DEFAULT_REPETITION_PENALTY,
     DEFAULT_TEMPERATURE,
     DEFAULT_TOP_P,
@@ -20,6 +22,7 @@ from constants import (
     STATE_PATH,
     TOP_K_CONTEXT,
 )
+from database_read_write import Sentence, get_sqlite_session
 from transformer_layers import CUSTOM_OBJECTS
 from text_utils import (
     build_encoder_sequence,
@@ -39,6 +42,41 @@ eos_id = tkn_to_idx["<EOS>"]
 sep_id = tkn_to_idx["<SEP>"]
 
 SPECIAL_BLOCK_IDS = np.array([pad_id, cls_id, unk_id, sos_id, sep_id], dtype=np.int32)
+HISTORY_REPEAT_PENALTY = 1.15
+MIN_RETRIEVED_CHARS = 35
+
+
+def load_sentence_lookup() -> dict[int, tuple[int, str]]:
+    """Lädt alle Buchsätze in den RAM für schnellen Nachbarsatz-Lookup (sid-1, sid, sid+1)."""
+    session = get_sqlite_session(CORPUS_DB_NAME)
+    rows = session.query(Sentence.id, Sentence.book_id, Sentence.sentence).all()
+    session.close()
+    return {sid: (book_id, text.strip()) for sid, book_id, text in rows if text}
+
+
+SENTENCE_LOOKUP = load_sentence_lookup()
+
+
+def expand_with_neighbors(sid: int, fallback_doc: str) -> str:
+    """Erweitert einen Treffersatz um seinen direkten Vorgänger- und Nachfolgersatz im selben Buch."""
+    entry = SENTENCE_LOOKUP.get(sid)
+    if not entry:
+        return fallback_doc.strip()
+
+    book_id, center_text = entry
+    parts = []
+
+    prev_entry = SENTENCE_LOOKUP.get(sid - 1)
+    if prev_entry and prev_entry[0] == book_id:
+        parts.append(prev_entry[1])
+
+    parts.append(center_text)
+
+    next_entry = SENTENCE_LOOKUP.get(sid + 1)
+    if next_entry and next_entry[0] == book_id:
+        parts.append(next_entry[1])
+
+    return " ".join(parts)
 
 
 def get_current_epoch():
@@ -78,20 +116,27 @@ chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)
 collection = chroma_client.get_collection(CHROMA_COLLECTION_NAME)
 
 
+def apply_penalty(logits: np.ndarray, token_ids, penalty: float):
+    if not token_ids or penalty == 1.0:
+        return
+    unique_ids = np.fromiter(set(token_ids), dtype=np.int32)
+    pos_mask = logits[unique_ids] > 0
+    logits[unique_ids[pos_mask]] /= penalty
+    logits[unique_ids[~pos_mask]] *= penalty
+
+
 def sample_top_p(
     logits,
     generated_ids,
+    recent_bot_ids=None,
     temperature=DEFAULT_TEMPERATURE,
     top_p=DEFAULT_TOP_P,
     repetition_penalty=DEFAULT_REPETITION_PENALTY,
 ):
     logits = np.array(logits, dtype=np.float64)
 
-    if generated_ids:
-        unique_ids = np.fromiter(set(generated_ids), dtype=np.int32)
-        pos_mask = logits[unique_ids] > 0
-        logits[unique_ids[pos_mask]] /= repetition_penalty
-        logits[unique_ids[~pos_mask]] *= repetition_penalty
+    apply_penalty(logits, recent_bot_ids, HISTORY_REPEAT_PENALTY)
+    apply_penalty(logits, generated_ids, repetition_penalty)
 
     logits[SPECIAL_BLOCK_IDS] = -1e9
 
@@ -113,18 +158,60 @@ def sample_top_p(
 
 class MurakamiChatSession:
     def __init__(self, max_turns=MAX_HISTORY_TURNS, debug=False):
-        self.history = deque(maxlen=max_turns * 2)
+        self.user_history = deque(maxlen=max_turns)
+        self.recent_bot_token_ids = deque(maxlen=60)
         self.debug = debug
+
+    def reset(self):
+        self.user_history.clear()
+        self.recent_bot_token_ids.clear()
+
+    def retrieve_context(self, search_query: str) -> list[tuple[str, float | None]]:
+        """Holt Kandidaten aus ChromaDB, filtert extrem kurze Sätze und ergänzt Nachbarsätze."""
+        results = collection.query(
+            query_texts=[search_query],
+            n_results=max(TOP_K_CONTEXT, CHROMA_CANDIDATE_RESULTS),
+        )
+        ids = results["ids"][0] if results and results.get("ids") else []
+        docs = results["documents"][0] if results and results.get("documents") else []
+        distances = results["distances"][0] if results and results.get("distances") else []
+
+        selected_passages = []
+        seen_passages = set()
+        used_sids = set()
+
+        for i, doc in enumerate(docs):
+            clean_doc = doc.strip()
+            if len(clean_doc) < MIN_RETRIEVED_CHARS:
+                continue
+
+            sid = int(ids[i]) if i < len(ids) and str(ids[i]).isdigit() else -1
+            # Verhindert überlappende Treffer aus direkt benachbarten Sätzen
+            if sid != -1 and any(abs(sid - prev_sid) <= 1 for prev_sid in used_sids):
+                continue
+
+            expanded = expand_with_neighbors(sid, clean_doc) if sid != -1 else clean_doc
+            if expanded in seen_passages:
+                continue
+
+            seen_passages.add(expanded)
+            if sid != -1:
+                used_sids.add(sid)
+            dist = distances[i] if i < len(distances) else None
+            selected_passages.append((expanded, dist))
+
+            if len(selected_passages) >= TOP_K_CONTEXT:
+                break
+
+        return selected_passages
 
     def reply(self, user_input, temperature=DEFAULT_TEMPERATURE):
         clean_input = normalize_text(user_input)
-        self.history.append(clean_input)
+        self.user_history.append(clean_input)
 
-        search_query = ' '.join(self.history)
-        results = collection.query(query_texts=[search_query], n_results=TOP_K_CONTEXT)
-        retrieved_docs = results["documents"][0] if results and results["documents"] else []
-        distances = results["distances"][0] if results and results.get("distances") else []
-        context_text = ' '.join(retrieved_docs)
+        search_query = " ".join(self.user_history)
+        passages_with_dist = self.retrieve_context(search_query)
+        context_text = " ".join(passage for passage, _ in passages_with_dist)
 
         enc_seq = build_encoder_sequence(
             clean_input, context_text, tkn_to_idx, MAX_ENC_LEN
@@ -136,9 +223,9 @@ class MurakamiChatSession:
             ctx_len = max(0, len(enc_seq) - curr_len - 2) if context_text else 0
             print("\n[DEBUG]")
             print(f"  Chroma-Query : {search_query}")
-            for i, doc in enumerate(retrieved_docs):
-                dist_str = f" (Distanz: {distances[i]:.4f})" if i < len(distances) else ""
-                print(f"  Treffer {i+1}{dist_str}: {doc}")
+            for i, (passage, dist) in enumerate(passages_with_dist):
+                dist_str = f" (Distanz: {dist:.4f})" if dist is not None else ""
+                print(f"  Passage {i+1}{dist_str}: {passage}")
             print(f"  Encoder-Tokens: {len(enc_seq)}/{MAX_ENC_LEN} (Kontext: {ctx_len}, Input: {curr_len}, <UNK>: {unk_count})")
 
         enc_np = np.full((1, MAX_ENC_LEN), pad_id, dtype=np.int32)
@@ -154,23 +241,26 @@ class MurakamiChatSession:
             logits_all = fast_forward(enc_tensor, dec_tensor).numpy()
             logits = logits_all[0, step]
 
-            next_id = sample_top_p(logits, generated_model_ids, temperature=temperature)
+            next_id = sample_top_p(
+                logits,
+                generated_model_ids,
+                recent_bot_ids=self.recent_bot_token_ids,
+                temperature=temperature,
+            )
             if next_id == eos_id:
                 break
             generated_model_ids.append(next_id)
             dec_np[0, step + 1] = next_id
 
-        bot_reply = decode_tokens(generated_model_ids, idx_to_tkn)
-        if bot_reply:
-            self.history.append(bot_reply)
-
-        return bot_reply
+        self.recent_bot_token_ids.extend(generated_model_ids)
+        return decode_tokens(generated_model_ids, idx_to_tkn)
 
 
 if __name__ == "__main__":
     chat = MurakamiChatSession(max_turns=MAX_HISTORY_TURNS, debug=False)
-    print(f"Murakami-Chat bereit! (Geladener Stand: Epoche {get_current_epoch()})")
-    print("Befehle: '/debug' (Debug-Modus an/aus), '/reload' (Checkpoint laden), '/reset' (Gedächtnis löschen), 'exit' (Beenden)")
+    current_temp = DEFAULT_TEMPERATURE
+    print(f"Murakami-Chat bereit! (Geladener Stand: Epoche {get_current_epoch()} | Temp: {current_temp})")
+    print("Befehle: '/debug', '/reload', '/reset', '/temp 0.7', 'exit'")
 
     while True:
         user_text = input("\nDu: ").strip()
@@ -184,8 +274,15 @@ if __name__ == "__main__":
             print(f"--- Debug-Modus {status} ---")
             continue
         if cmd == "/reset":
-            chat.history.clear()
+            chat.reset()
             print("--- Gedächtnis gelöscht ---")
+            continue
+        if cmd.startswith("/temp "):
+            try:
+                current_temp = float(cmd.split()[1])
+                print(f"--- Temperatur auf {current_temp} gesetzt ---")
+            except (IndexError, ValueError):
+                print("--- Nutzung: /temp 0.65 ---")
             continue
         if cmd == "/reload":
             print("--- Lade Modell-Checkpoint neu... ---")
@@ -198,5 +295,5 @@ if __name__ == "__main__":
         if not user_text:
             continue
 
-        answer = chat.reply(user_text, temperature=DEFAULT_TEMPERATURE)
+        answer = chat.reply(user_text, temperature=current_temp)
         print(f"Bot: {answer}")

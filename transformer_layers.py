@@ -7,15 +7,21 @@ class PositionalEncoding(layers.Layer):
     """Addiert Positions-Embeddings zu bereits eingebetteten Token-Vektoren."""
     def __init__(self, max_len, embed_dim, **kwargs):
         super().__init__(**kwargs)
+        self.supports_masking = True
         self.pos_emb = layers.Embedding(input_dim=max_len, output_dim=embed_dim)
         self.max_len = max_len
         self.embed_dim = embed_dim
+
+    def build(self, input_shape):
+        self.pos_emb.build((self.max_len,))
+        super().build(input_shape)
 
     def call(self, embedded_tokens):
         seq_len = tf.shape(embedded_tokens)[1]
         positions = tf.range(start=0, limit=seq_len, delta=1)
         scale = tf.math.sqrt(tf.cast(self.embed_dim, embedded_tokens.dtype))
-        return (embedded_tokens * scale) + self.pos_emb(positions)
+        pos = tf.cast(self.pos_emb(positions), embedded_tokens.dtype)
+        return (embedded_tokens * scale) + pos
 
     def get_config(self):
         config = super().get_config()
@@ -69,14 +75,22 @@ class TransformerEncoderBlock(layers.Layer):
         self.ff_dim = ff_dim
         self.dropout_rate = dropout
 
+    def build(self, input_shape):
+        self.att.build(input_shape, input_shape)
+        self.ffn.build(input_shape)
+        self.layernorm1.build(input_shape)
+        self.layernorm2.build(input_shape)
+        super().build(input_shape)
+
     def call(self, inputs, training=False, mask=None):
         attn_mask = mask[:, tf.newaxis, :] if mask is not None else None
         attn_output = self.att(inputs, inputs, attention_mask=attn_mask, training=training)
         attn_output = self.dropout1(attn_output, training=training)
-        out1 = self.layernorm1(inputs + attn_output)
+        inputs_cast = tf.cast(inputs, attn_output.dtype)
+        out1 = self.layernorm1(inputs_cast + attn_output)
         ffn_output = self.ffn(out1)
         ffn_output = self.dropout2(ffn_output, training=training)
-        return self.layernorm2(out1 + ffn_output)
+        return self.layernorm2(tf.cast(out1, ffn_output.dtype) + ffn_output)
 
     def get_config(self):
         config = super().get_config()
@@ -113,22 +127,31 @@ class TransformerDecoderBlock(layers.Layer):
         self.ff_dim = ff_dim
         self.dropout_rate = dropout
 
+    def build(self, input_shape):
+        self.self_att.build(input_shape, input_shape)
+        self.cross_att.build(input_shape, input_shape)
+        self.ffn.build(input_shape)
+        self.layernorm1.build(input_shape)
+        self.layernorm2.build(input_shape)
+        self.layernorm3.build(input_shape)
+        super().build(input_shape)
+
     def call(self, inputs, enc_outputs, training=False, mask=None, enc_mask=None):
         self_mask = mask[:, tf.newaxis, :] if mask is not None else None
         attn1 = self.self_att(
             inputs, inputs, attention_mask=self_mask, use_causal_mask=True, training=training
         )
         attn1 = self.dropout1(attn1, training=training)
-        out1 = self.layernorm1(inputs + attn1)
+        out1 = self.layernorm1(tf.cast(inputs, attn1.dtype) + attn1)
 
         cross_mask = enc_mask[:, tf.newaxis, :] if enc_mask is not None else None
         attn2 = self.cross_att(out1, enc_outputs, attention_mask=cross_mask, training=training)
         attn2 = self.dropout2(attn2, training=training)
-        out2 = self.layernorm2(out1 + attn2)
+        out2 = self.layernorm2(tf.cast(out1, attn2.dtype) + attn2)
 
         ffn_output = self.ffn(out2)
         ffn_output = self.dropout3(ffn_output, training=training)
-        return self.layernorm3(out2 + ffn_output)
+        return self.layernorm3(tf.cast(out2, ffn_output.dtype) + ffn_output)
 
     def get_config(self):
         config = super().get_config()

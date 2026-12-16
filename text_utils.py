@@ -77,10 +77,13 @@ def build_encoder_sequence(
     sep_id = tkn_to_idx["<SEP>"]
     cls_id = tkn_to_idx["<CLS>"]
 
+    curr_tokens = encode_text(current_text, tkn_to_idx, unk_id)[: max_enc_len // 2]
+
     context_tokens = []
     if context_text:
-        c_tokens = encode_text(context_text, tkn_to_idx, unk_id)[: (max_enc_len // 2) - 1]
+        max_ctx_len = max_enc_len - len(curr_tokens) - 2
+        c_tokens = encode_text(context_text, tkn_to_idx, unk_id)[:max_ctx_len]
         context_tokens = c_tokens + [sep_id]
 
-    curr_tokens = encode_text(current_text, tkn_to_idx, unk_id)
     return (context_tokens + curr_tokens)[: max_enc_len - 1] + [cls_id]
+
