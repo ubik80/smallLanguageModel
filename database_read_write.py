@@ -1,29 +1,34 @@
 import os
-from sqlalchemy import Column, Integer, String, create_engine
-from sqlalchemy.orm import Session, declarative_base
+from sqlalchemy import create_engine, Integer, String
+from sqlalchemy.orm import declarative_base, mapped_column, sessionmaker
+from constants import DB_DIR
 
 Base = declarative_base()
 
-
 class Sentence(Base):
     __tablename__ = 'SENTENCE'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    book_id = Column(Integer, index=True, nullable=False)
-    sentence = Column(String, nullable=False)
-
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    book_id = mapped_column(Integer)
+    sentence = mapped_column(String(1000))
 
 class Context(Base):
     __tablename__ = 'CONTEXT'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    sentence_id = Column(Integer, index=True, unique=True, nullable=False)
-    context = Column(String, nullable=False)
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sentence_id = mapped_column(Integer)
+    context = mapped_column(String(2000))
 
+class QAPair(Base):
+    __tablename__ = 'QA_PAIR'
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    book_id = mapped_column(Integer)
+    source_sentence_id = mapped_column(Integer)
+    context = mapped_column(String(2500))
+    question = mapped_column(String(500))
+    answer = mapped_column(String(500))
 
 def get_sqlite_session(db_name):
-    os.makedirs('db', exist_ok=True)
-    engine = create_engine(
-        f'sqlite:///db/{db_name}.db',
-        connect_args={'check_same_thread': False},
-    )
+    os.makedirs(DB_DIR, exist_ok=True)
+    engine = create_engine(f'sqlite:///{DB_DIR}/{db_name}.db')
     Base.metadata.create_all(engine)
-    return Session(engine)
+    Session = sessionmaker(bind=engine)
+    return Session()

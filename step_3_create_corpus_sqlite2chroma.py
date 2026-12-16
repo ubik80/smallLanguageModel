@@ -1,24 +1,17 @@
-import re
 import chromadb
 from sqlalchemy import and_, func
+from constants import CHROMA_COLLECTION_NAME, CHROMA_PATH, CORPUS_DB_NAME
 from database_read_write import Sentence, get_sqlite_session
+from text_utils import normalize_text
 
-
-def normalize_for_chroma(text: str) -> str:
-    text = text.replace('\n', ' ')
-    text = re.sub(r'\s+', ' ', text)
-    text = text.replace('’', "'").replace('“', '"').replace('”', '"')
-    return text.strip()
-
-
-corpus_session = get_sqlite_session('corpus')
-client = chromadb.PersistentClient(path="chroma", settings=chromadb.Settings(allow_reset=True))
+corpus_session = get_sqlite_session(CORPUS_DB_NAME)
+client = chromadb.PersistentClient(path=CHROMA_PATH, settings=chromadb.Settings(allow_reset=True))
 client.reset()
-collection = client.create_collection("sentences")
+collection = client.create_collection(CHROMA_COLLECTION_NAME)
 
 max_id = corpus_session.query(func.max(Sentence.id)).scalar()
 if not max_id:
-    raise RuntimeError("Die Datenbank 'corpus' ist leer.")
+    raise RuntimeError(f"Die Datenbank '{CORPUS_DB_NAME}' ist leer.")
 
 batch_size = 1000
 for start_id in range(1, max_id + 1, batch_size):
@@ -30,7 +23,7 @@ for start_id in range(1, max_id + 1, batch_size):
     if not from_db:
         continue
 
-    sentences = [normalize_for_chroma(s.sentence) for s in from_db]
+    sentences = [normalize_text(s.sentence) for s in from_db]
     ids = [str(s.id) for s in from_db]
 
     collection.add(documents=sentences, ids=ids)
@@ -38,3 +31,4 @@ for start_id in range(1, max_id + 1, batch_size):
 
 corpus_session.close()
 print('ChromaDB erfolgreich aufgebaut.')
+

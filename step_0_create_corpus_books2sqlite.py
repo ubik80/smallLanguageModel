@@ -1,16 +1,17 @@
 import os
-import re
 from os import listdir
 from os.path import isfile
 import pypdf as pdf
 from sqlalchemy import text
+from constants import BOOKS_DIR, CORPUS_DB_NAME
 from database_read_write import Sentence, get_sqlite_session
+from text_utils import clean_book_text, split_into_sentences
 
 for cfg in ('config', 'config_corpus.pkl'):
     if os.path.exists(cfg):
         os.remove(cfg)
 
-corpus_session = get_sqlite_session('corpus')
+corpus_session = get_sqlite_session(CORPUS_DB_NAME)
 corpus_session.query(Sentence).delete()
 
 try:
@@ -21,34 +22,20 @@ except Exception:
     pass
 corpus_session.commit()
 
-path = 'books/'
-os.makedirs(path, exist_ok=True)
-list_dir = listdir(path)
+os.makedirs(BOOKS_DIR, exist_ok=True)
 pdf_files = sorted(
-    [f for f in list_dir if isfile(os.path.join(path, f)) and f.lower().endswith('.pdf')]
+    [f for f in listdir(BOOKS_DIR) if isfile(os.path.join(BOOKS_DIR, f)) and f.lower().endswith('.pdf')]
 )
 
 if not pdf_files:
-    print(f"Warnung: Keine PDF-Dateien im Ordner '{path}' gefunden.")
-
-sentence_pattern = re.compile(
-    r'(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bProf)(?<!\bSt)(?<!\bvs)(?<!\betc)(?<!\bz\.B)(?<!\bd\.h)(?<!\bNr)(?<!\d)[^.!?]+[.!?]+(?=\s|$)'
-)
+    print(f"Warnung: Keine PDF-Dateien im Ordner '{BOOKS_DIR}' gefunden.")
 
 for book_idx, file_name in enumerate(pdf_files, start=1):
-    reader = pdf.PdfReader(os.path.join(path, file_name))
+    reader = pdf.PdfReader(os.path.join(BOOKS_DIR, file_name))
     pages = [page.extract_text() or '' for page in reader.pages]
 
-    book = '\n'.join(pages)
-    # Silbentrennung am Zeilenende wieder zusammenführen
-    book = re.sub(r'(\w+)-\s*\n\s*(\w+)', r'\1\2', book)
-    book = book.replace('\n', ' ')
-    book = book.replace('" "', ' ')
-    book = re.sub(r'\s+', ' ', book)
-    book = book.replace('’', "'").replace('“', '"').replace('”', '"')
-
-    regex_match = sentence_pattern.findall(book)
-    sentences = [match.strip() + ' ' for match in regex_match if len(match.strip()) > 15]
+    book = clean_book_text('\n'.join(pages))
+    sentences = split_into_sentences(book)
 
     if not sentences:
         print(f'Buch {book_idx} ({file_name}): keine gültigen Sätze gefunden.')
@@ -61,3 +48,4 @@ for book_idx, file_name in enumerate(pdf_files, start=1):
     print(f'Buch {book_idx} ({file_name}): {len(sentence_objs)} Sätze hinzugefügt.')
 
 corpus_session.close()
+

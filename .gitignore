@@ -26,8 +26,12 @@ db/
 sentences/
 
 # --- AUSNAHMEN FÜR TERMINAL.PY (werden ins Repo aufgenommen) ---
-!model_11_tied.keras
+!model.keras
 !corpus_dicts.pkl
 !chroma/
 !chroma/**
 !chroma/*.sqlite3
+
+# Private Konfiguration & Secrets
+private_constants.py
+.env
