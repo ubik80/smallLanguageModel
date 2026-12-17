@@ -1,7 +1,13 @@
-> **Fair play:** Cloning or using this repo? Be a good sport and leave a **⭐ Star** on your way out — it keeps open-source karma balanced!
-
-
 # Literary RAG-Transformer Chatbot
+
+[![GitHub Stars](https://shields.io)](https://github.com)
+![Python](https://shields.io)
+![TensorFlow](https://shields.io)
+![ChromaDB](https://shields.io)
+![Gemini API](https://shields.io)
+
+> [!TIP]
+> **Fair play:** Cloning or using this repo? Be a good sport and leave a **⭐ St
 
 An end-to-end **Retrieval-Augmented Generation (RAG) Encoder-Decoder Transformer** built from scratch in TensorFlow/Keras, trained on literary works to generate atmospheric, context-aware conversational responses.
 
