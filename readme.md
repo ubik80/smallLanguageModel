@@ -1,10 +1,6 @@
 # Literary RAG-Transformer Chatbot
 
 [![GitHub Stars](https://shields.io)](https://github.com)
-![Python](https://shields.io)
-![TensorFlow](https://shields.io)
-![ChromaDB](https://shields.io)
-![Gemini API](https://shields.io)
 
 > [!TIP]
 > **Fair play:** Cloning or using this repo? Be a good sport and leave a **⭐ St
