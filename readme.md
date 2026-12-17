@@ -1,3 +1,6 @@
+> **Fair play:** Cloning or using this repo? Be a good sport and leave a **⭐ Star** on your way out — it keeps open-source karma balanced!
+
+
 # Literary RAG-Transformer Chatbot
 
 An end-to-end **Retrieval-Augmented Generation (RAG) Encoder-Decoder Transformer** built from scratch in TensorFlow/Keras, trained on literary works to generate atmospheric, context-aware conversational responses.
