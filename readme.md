@@ -1,7 +1,5 @@
 # Literary RAG-Transformer Chatbot
 
-[![GitHub Stars](https://shields.io)](https://github.com)
-
 > [!TIP]
 > **Fair play:** Cloning or using this repo? Be a good sport and leave a **⭐ St
 
