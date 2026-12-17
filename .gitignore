@@ -18,12 +18,8 @@ requirements_old.txt
 config
 
 # Rohdaten & Trainingsordner ignorieren
-corpus/
-chroma_matches/
-backup/
-books/
-db/
-sentences/
+books/*
+db/*
 
 # --- AUSNAHMEN FÜR TERMINAL.PY (werden ins Repo aufgenommen) ---
 !model.keras
@@ -35,3 +31,8 @@ sentences/
 # Private Konfiguration & Secrets
 private_constants.py
 .env
+
+#gitkeeps
+!books/.gitkeep
+!chroma/.gitkeep
+!db/.gitkeep
