@@ -1,43 +1,54 @@
 import pickle
+
 from constants import CORPUS_DB_NAME, DICTS_PATH, SPECIAL_TOKENS
 from database_read_write import QAPair, Sentence, get_sqlite_session
 from text_utils import get_bpe
 
-corpus_session = get_sqlite_session(CORPUS_DB_NAME)
-bpe = get_bpe()
 
-tkn_to_idx = {tkn: i for i, tkn in enumerate(SPECIAL_TOKENS)}
-idx_to_tkn = {i: tkn for i, tkn in enumerate(SPECIAL_TOKENS)}
-current_idx = len(SPECIAL_TOKENS)
+def main():
+    with get_sqlite_session(CORPUS_DB_NAME) as corpus_session:
+        bpe = get_bpe()
+        token_to_index = {token: index for index, token in enumerate(SPECIAL_TOKENS)}
+        index_to_token = {index: token for index, token in enumerate(SPECIAL_TOKENS)}
+        next_index = len(SPECIAL_TOKENS)
 
-sentences = corpus_session.query(Sentence.sentence).all()
-qa_rows = corpus_session.query(QAPair.question, QAPair.answer).all()
-corpus_session.close()
+        sentence_rows = corpus_session.query(Sentence.sentence).all()
+        qa_rows = corpus_session.query(QAPair.question, QAPair.answer).all()
 
-if not sentences:
-    raise RuntimeError(f"Die Datenbank '{CORPUS_DB_NAME}' ist leer. Bitte zuerst Schritt 0 ausführen.")
+    if not sentence_rows:
+        raise RuntimeError(
+            f"Die Datenbank '{CORPUS_DB_NAME}' ist leer. "
+            "Bitte zuerst Schritt 0 ausführen."
+        )
 
-all_texts = [text for (text,) in sentences if text]
-for q, a in qa_rows:
-    if q:
-        all_texts.append(q)
-    if a:
-        all_texts.append(a)
+    all_texts = [text for (text,) in sentence_rows if text]
+    for question, answer in qa_rows:
+        if question:
+            all_texts.append(question)
+        if answer:
+            all_texts.append(answer)
 
-for text in all_texts:
-    for tid in bpe.encode(text):
-        if tid not in tkn_to_idx:
-            tkn_to_idx[tid] = current_idx
-            idx_to_tkn[current_idx] = tid
-            current_idx += 1
+    for source_text in all_texts:
+        for token_id in bpe.encode(source_text):
+            if token_id not in token_to_index:
+                token_to_index[token_id] = next_index
+                index_to_token[next_index] = token_id
+                next_index += 1
 
-print(f"Vokabulargröße: {len(tkn_to_idx)} (inkl. {len(qa_rows)} QA-Paare)")
+    print(f"Vokabulargröße: {len(token_to_index)} (inkl. {len(qa_rows)} QA-Paare)")
 
-with open(DICTS_PATH, 'wb') as f:
-    pickle.dump({
-        'tkn_to_idx': tkn_to_idx,
-        'idx_to_tkn': idx_to_tkn,
-        'vocab_size': len(tkn_to_idx)
-    }, f)
+    with open(DICTS_PATH, "wb") as vocab_file:
+        pickle.dump(
+            {
+                "tkn_to_idx": token_to_index,
+                "idx_to_tkn": index_to_token,
+                "vocab_size": len(token_to_index),
+            },
+            vocab_file,
+        )
 
-print(f"{DICTS_PATH} erfolgreich gespeichert.")
+    print(f"{DICTS_PATH} erfolgreich gespeichert.")
+
+
+if __name__ == "__main__":
+    main()

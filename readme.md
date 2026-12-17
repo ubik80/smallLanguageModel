@@ -35,7 +35,7 @@ Unlike projects that simply wrap an external LLM API, this repository implements
 
 * **Custom Transformer Architecture (`transformer_layers.py`):**
   * Built from scratch in TensorFlow/Keras using **Mixed Precision (`mixed_float16`)**.
-  * 3 Encoder & 3 Decoder blocks (`EMBED_DIM=256`, `NUM_HEADS=8`, `FF_DIM=1024`) with Pre/Post-LayerNorm, GELU feed-forward networks, and causal attention masking.
+  * 3 Encoder & 3 Decoder blocks (`EMBED_DIM=256`, `NUM_HEADS=8`, `FF_DIM=1024`) with Post-LayerNorm, GELU feed-forward networks, and causal attention masking.
   * **Weight Tying (`TiedOutputProjection`):** Shares weights between the token embedding layer and the final output projection matrix, reducing parameter count and improving generalization on compact corpora.
 * **Leakage-Free RAG Context Mining (`step_3` & `step_4`):**
   * Embeds ~96,000 sentences into a local **ChromaDB** vector store.
@@ -46,6 +46,10 @@ Unlike projects that simply wrap an external LLM API, this repository implements
 * **Optimized Inference Engine (`terminal.py`):**
   * Uses a compiled `@tf.function` graph with fixed tensor signatures for fast CPU/GPU generation (lightweight enough to run on a **Raspberry Pi 4/5**).
   * Implements **Top-p (Nucleus) Sampling**, temperature scaling, repetition penalty, special-token masking, and hot-reloading of model checkpoints during training (`/reload`).
+  * Loads the vocabulary, sentence lookup, model, and Chroma collection when the chat starts, rather than as a side effect of importing the module. These resources are grouped in a `ChatRuntime`.
+* **Import-safe pipeline steps and database sessions:**
+  * Steps 0–4 perform their pipeline work only when their scripts are executed directly, so importing them does not delete data or rebuild indexes.
+  * SQLAlchemy sessions in the pipeline, batch generator, and chat lookup use context managers and are closed when the operation finishes, including on errors.
 
 ---
 
@@ -65,6 +69,8 @@ Unlike projects that simply wrap an external LLM API, this repository implements
 ├── text_utils.py                          # Shared text normalization, regex splitting & tokenization
 ├── database_read_write.py                 # SQLAlchemy ORM models (Sentence, Context, QAPair)
 ├── constants.py                           # Central configuration for paths, model & hyperparameters
+├── pyproject.toml                         # Ruff formatting and lint configuration
+├── requirements-dev.txt                   # Development tools (Ruff)
 └── private_constants.py                   # Local API key storage (excluded via .gitignore)
 ```
 
@@ -76,8 +82,16 @@ Unlike projects that simply wrap an external LLM API, this repository implements
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install tensorflow chromadb tiktoken pypdf sqlalchemy pydantic google-genai numpy
+pip install -r requirements.txt
 ```
+
+For consistent formatting and lint checks, install the development tool and run:
+```bash
+pip install -r requirements-dev.txt
+python -m ruff format .
+python -m ruff check .
+```
+Ruff's formatting and lint rules are configured in `pyproject.toml`.
 
 ### 2. Configuration
 1. Place your source `.pdf` files inside the `books/` directory.

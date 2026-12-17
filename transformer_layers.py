@@ -5,6 +5,7 @@ from tensorflow.keras import layers
 
 class PositionalEncoding(layers.Layer):
     """Addiert Positions-Embeddings zu bereits eingebetteten Token-Vektoren."""
+
     def __init__(self, max_len, embed_dim, **kwargs):
         super().__init__(**kwargs)
         self.supports_masking = True
@@ -25,15 +26,18 @@ class PositionalEncoding(layers.Layer):
 
     def get_config(self):
         config = super().get_config()
-        config.update({
-            "max_len": self.max_len,
-            "embed_dim": self.embed_dim,
-        })
+        config.update(
+            {
+                "max_len": self.max_len,
+                "embed_dim": self.embed_dim,
+            }
+        )
         return config
 
 
 class TiedOutputProjection(layers.Layer):
     """Berechnet die Output-Logits über die transponierte Matrix des geteilten Embedding-Layers."""
+
     def __init__(self, shared_embedding_layer, **kwargs):
         super().__init__(**kwargs)
         self.shared_embedding_layer = shared_embedding_layer
@@ -45,14 +49,20 @@ class TiedOutputProjection(layers.Layer):
 
     def get_config(self):
         config = super().get_config()
-        config.update({
-            "shared_embedding_layer": keras.layers.serialize(self.shared_embedding_layer)
-        })
+        config.update(
+            {
+                "shared_embedding_layer": keras.layers.serialize(
+                    self.shared_embedding_layer
+                )
+            }
+        )
         return config
 
     @classmethod
     def from_config(cls, config):
-        config["shared_embedding_layer"] = keras.layers.deserialize(config["shared_embedding_layer"])
+        config["shared_embedding_layer"] = keras.layers.deserialize(
+            config["shared_embedding_layer"]
+        )
         return cls(**config)
 
 
@@ -62,10 +72,12 @@ class TransformerEncoderBlock(layers.Layer):
         self.att = layers.MultiHeadAttention(
             num_heads=num_heads, key_dim=embed_dim // num_heads, dropout=dropout
         )
-        self.ffn = keras.Sequential([
-            layers.Dense(ff_dim, activation="gelu"),
-            layers.Dense(embed_dim),
-        ])
+        self.ffn = keras.Sequential(
+            [
+                layers.Dense(ff_dim, activation="gelu"),
+                layers.Dense(embed_dim),
+            ]
+        )
         self.layernorm1 = layers.LayerNormalization(epsilon=1e-6)
         self.layernorm2 = layers.LayerNormalization(epsilon=1e-6)
         self.dropout1 = layers.Dropout(dropout)
@@ -84,7 +96,9 @@ class TransformerEncoderBlock(layers.Layer):
 
     def call(self, inputs, training=False, mask=None):
         attn_mask = mask[:, tf.newaxis, :] if mask is not None else None
-        attn_output = self.att(inputs, inputs, attention_mask=attn_mask, training=training)
+        attn_output = self.att(
+            inputs, inputs, attention_mask=attn_mask, training=training
+        )
         attn_output = self.dropout1(attn_output, training=training)
         inputs_cast = tf.cast(inputs, attn_output.dtype)
         out1 = self.layernorm1(inputs_cast + attn_output)
@@ -94,12 +108,14 @@ class TransformerEncoderBlock(layers.Layer):
 
     def get_config(self):
         config = super().get_config()
-        config.update({
-            "embed_dim": self.embed_dim,
-            "num_heads": self.num_heads,
-            "ff_dim": self.ff_dim,
-            "dropout": self.dropout_rate,
-        })
+        config.update(
+            {
+                "embed_dim": self.embed_dim,
+                "num_heads": self.num_heads,
+                "ff_dim": self.ff_dim,
+                "dropout": self.dropout_rate,
+            }
+        )
         return config
 
 
@@ -112,10 +128,12 @@ class TransformerDecoderBlock(layers.Layer):
         self.cross_att = layers.MultiHeadAttention(
             num_heads=num_heads, key_dim=embed_dim // num_heads, dropout=dropout
         )
-        self.ffn = keras.Sequential([
-            layers.Dense(ff_dim, activation="gelu"),
-            layers.Dense(embed_dim),
-        ])
+        self.ffn = keras.Sequential(
+            [
+                layers.Dense(ff_dim, activation="gelu"),
+                layers.Dense(embed_dim),
+            ]
+        )
         self.layernorm1 = layers.LayerNormalization(epsilon=1e-6)
         self.layernorm2 = layers.LayerNormalization(epsilon=1e-6)
         self.layernorm3 = layers.LayerNormalization(epsilon=1e-6)
@@ -139,13 +157,19 @@ class TransformerDecoderBlock(layers.Layer):
     def call(self, inputs, enc_outputs, training=False, mask=None, enc_mask=None):
         self_mask = mask[:, tf.newaxis, :] if mask is not None else None
         attn1 = self.self_att(
-            inputs, inputs, attention_mask=self_mask, use_causal_mask=True, training=training
+            inputs,
+            inputs,
+            attention_mask=self_mask,
+            use_causal_mask=True,
+            training=training,
         )
         attn1 = self.dropout1(attn1, training=training)
         out1 = self.layernorm1(tf.cast(inputs, attn1.dtype) + attn1)
 
         cross_mask = enc_mask[:, tf.newaxis, :] if enc_mask is not None else None
-        attn2 = self.cross_att(out1, enc_outputs, attention_mask=cross_mask, training=training)
+        attn2 = self.cross_att(
+            out1, enc_outputs, attention_mask=cross_mask, training=training
+        )
         attn2 = self.dropout2(attn2, training=training)
         out2 = self.layernorm2(tf.cast(out1, attn2.dtype) + attn2)
 
@@ -155,12 +179,14 @@ class TransformerDecoderBlock(layers.Layer):
 
     def get_config(self):
         config = super().get_config()
-        config.update({
-            "embed_dim": self.embed_dim,
-            "num_heads": self.num_heads,
-            "ff_dim": self.ff_dim,
-            "dropout": self.dropout_rate,
-        })
+        config.update(
+            {
+                "embed_dim": self.embed_dim,
+                "num_heads": self.num_heads,
+                "ff_dim": self.ff_dim,
+                "dropout": self.dropout_rate,
+            }
+        )
         return config
 
 

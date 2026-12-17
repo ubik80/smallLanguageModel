@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
 from constants import (
     CHROMA_PATH,
     CORPUS_DB_NAME,
@@ -14,11 +15,26 @@ from constants import (
 )
 
 PIPELINE_STEPS = [
-    ("Schritt 0: PDF-Bücher in SQLite-Korpus einlesen", "step_0_create_corpus_books2sqlite.py"),
-    ("Schritt 1: Synthetische Q/A-Paare mit Gemini generieren", "step_1_generate_qa.py"),
-    ("Schritt 2: Vokabular-Dictionaries erstellen", "step_2_create_corpus_sqlite2dicts.py"),
-    ("Schritt 3: Sätze in ChromaDB indizieren", "step_3_create_corpus_sqlite2chroma.py"),
-    ("Schritt 4: Kontext-Matches in SQLite speichern", "step_4_create_chroma_matches_db.py"),
+    (
+        "Schritt 0: PDF-Bücher in SQLite-Korpus einlesen",
+        "step_0_create_corpus_books2sqlite.py",
+    ),
+    (
+        "Schritt 1: Synthetische Q/A-Paare mit Gemini generieren",
+        "step_1_generate_qa.py",
+    ),
+    (
+        "Schritt 2: Vokabular-Dictionaries erstellen",
+        "step_2_create_corpus_sqlite2dicts.py",
+    ),
+    (
+        "Schritt 3: Sätze in ChromaDB indizieren",
+        "step_3_create_corpus_sqlite2chroma.py",
+    ),
+    (
+        "Schritt 4: Kontext-Matches in SQLite speichern",
+        "step_4_create_chroma_matches_db.py",
+    ),
     ("Schritt 5: Transformer-Modell trainieren", "step_5_train_model.py"),
 ]
 
@@ -84,9 +100,15 @@ def run_pipeline(start_from: int = 0, skip_steps: set[int] | None = None):
 
     if start_from == 0:
         # Wenn Schritt 1 übersprungen wird, optional QA-Daten nicht versehentlich verlieren
-        clean_artifacts(base_dir, keep_qa=(1 in skip_steps and (base_dir / DB_DIR / f"{CORPUS_DB_NAME}.db").exists()))
+        clean_artifacts(
+            base_dir,
+            keep_qa=(
+                1 in skip_steps
+                and (base_dir / DB_DIR / f"{CORPUS_DB_NAME}.db").exists()
+            ),
+        )
 
-    total_start = time.time()
+    pipeline_start = time.time()
 
     for step_idx, (title, script_name) in enumerate(PIPELINE_STEPS):
         if step_idx < start_from or step_idx in skip_steps:
@@ -106,15 +128,19 @@ def run_pipeline(start_from: int = 0, skip_steps: set[int] | None = None):
         result = subprocess.run([python_exe, str(script_path)], cwd=base_dir)
 
         if result.returncode != 0:
-            print(f"\n[ABBRUCH] '{script_name}' wurde mit Fehlercode {result.returncode} beendet.")
+            print(
+                f"\n[ABBRUCH] '{script_name}' wurde mit Fehlercode {result.returncode} beendet."
+            )
             sys.exit(result.returncode)
 
         elapsed = time.time() - step_start
         print(f"[FERTIG] {title} abgeschlossen in {elapsed:.1f}s.")
 
-    total_elapsed = time.time() - total_start
+    total_elapsed = time.time() - pipeline_start
     print("\n" + "=" * 65)
-    print(f"Gesamte Pipeline erfolgreich abgeschlossen in {total_elapsed / 60:.1f} Minuten!")
+    print(
+        f"Gesamte Pipeline erfolgreich abgeschlossen in {total_elapsed / 60:.1f} Minuten!"
+    )
     print("Du kannst den Chat jetzt mit 'python terminal.py' starten.")
     print("=" * 65)
 
@@ -124,17 +150,21 @@ if __name__ == "__main__":
     #   python run_pipeline.py            -> löscht DBs/Pickles/Modell und läuft ab Schritt 0
     #   python run_pipeline.py 2          -> behält DBs und setzt ab Schritt 2 fort
     #   python run_pipeline.py 0 --skip 1 -> überspringt Schritt 1
-    args = sys.argv[1:]
+    arguments = sys.argv[1:]
     start_step = 0
     skipped = set()
 
-    i = 0
-    while i < len(args):
-        if args[i] == "--skip" and i + 1 < len(args):
-            skipped.update(int(x) for x in args[i + 1].split(","))
-            i += 2
+    argument_index = 0
+    while argument_index < len(arguments):
+        if arguments[argument_index] == "--skip" and argument_index + 1 < len(
+            arguments
+        ):
+            skipped.update(
+                int(step) for step in arguments[argument_index + 1].split(",")
+            )
+            argument_index += 2
         else:
-            start_step = int(args[i])
-            i += 1
+            start_step = int(arguments[argument_index])
+            argument_index += 1
 
     run_pipeline(start_from=start_step, skip_steps=skipped)
