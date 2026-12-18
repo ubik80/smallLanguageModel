@@ -4,6 +4,7 @@ venv/
 .idea/
 __pycache__/
 *.py[cod]
+.ruff_cache/
 
 # Modellgewichte & Datenbanken standardmäßig ignorieren
 *.h5
@@ -21,10 +22,9 @@ config
 books/*
 db/*
 
-# --- AUSNAHMEN FÜR TERMINAL.PY (werden ins Repo aufgenommen) ---
+# --- AUSNAHMEN FÜR TERMINAL.PY (via Git LFS im Repo) ---
 !model.keras
 !corpus_dicts.pkl
-!chroma/
 !chroma/**
 !chroma/*.sqlite3
 
@@ -32,7 +32,7 @@ db/*
 private_constants.py
 .env
 
-#gitkeeps
+# Gitkeeps behalten
 !books/.gitkeep
 !chroma/.gitkeep
 !db/.gitkeep
