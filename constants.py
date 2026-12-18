@@ -29,14 +29,14 @@ MAX_QA_PAIRS_PER_RUN = 5000  # Hartes Limit pro Durchlauf (None = unbegrenzt)
 TOP_K_CONTEXT = 3
 CHROMA_CANDIDATE_RESULTS = 10
 
-# --- Modell-Architektur ---
-MAX_ENC_LEN = 128
-MAX_DEC_LEN = 48
-EMBED_DIM = 256
+# --- Modell-Architektur (RTX 4070 Sweet-Spot) ---
+MAX_ENC_LEN = 384
+MAX_DEC_LEN = 128
+EMBED_DIM = 512
 NUM_HEADS = 8
-FF_DIM = 1024
-NUM_LAYERS = 3
-DROPOUT = 0.2
+FF_DIM = 2048
+NUM_LAYERS = 4
+DROPOUT = 0.22
 
 # --- Training ---
 BATCH_SIZE = 32

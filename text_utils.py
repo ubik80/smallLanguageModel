@@ -23,7 +23,7 @@ def load_vocab(dicts_path: str = DICTS_PATH) -> tuple[dict, dict, int]:
     """Lädt das gespeicherte Vokabular (tkn_to_idx, idx_to_tkn, vocab_size)."""
     with open(dicts_path, "rb") as vocab_file:
         dicts = pickle.load(vocab_file)
-    return dicts["tkn_to_idx"], dicts["idx_to_tkn"], dicts["vocab_size"]
+    return dicts["token_to_index"], dicts["index_to_token"], dicts["vocab_size"]
 
 
 def normalize_text(text: str) -> str:

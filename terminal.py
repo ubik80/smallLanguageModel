@@ -342,5 +342,5 @@ def main():
         history.append(response_text)
 
 
-if __name__ == "main":
+if __name__ == "__main__":
     main()
