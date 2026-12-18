@@ -7,7 +7,8 @@ MODEL_PATH = "model.keras"
 STATE_PATH = "train_state_tied.json"
 
 # --- Datenbank- & Collection-Namen ---
-CORPUS_DB_NAME = "corpus"
+CORPUS_DB_NAME = "book_corpus"
+QA_DB_NAME = "qa_pairs_corpus"  # Erzeugt automatisch db/qa_pairs_corpus.db
 MATCHES_DB_NAME = "chroma_matches"
 CHROMA_COLLECTION_NAME = "sentences"
 

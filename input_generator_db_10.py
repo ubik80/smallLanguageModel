@@ -9,6 +9,7 @@ from constants import (
     MATCHES_DB_NAME,
     MAX_DEC_LEN,
     MAX_ENC_LEN,
+    QA_DB_NAME,
     QA_SAMPLE_RATIO,
 )
 from database_read_write import Context, QAPair, Sentence, get_sqlite_session
@@ -36,7 +37,9 @@ class DataGenerator:
                 Sentence.book_id,
                 Sentence.sentence,
             ).all()
-            all_qa = corpus_session.query(
+
+        with get_sqlite_session(QA_DB_NAME) as qa_session:
+            all_qa = qa_session.query(
                 QAPair.context,
                 QAPair.question,
                 QAPair.answer,

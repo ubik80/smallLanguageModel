@@ -1,8 +1,8 @@
+import argparse
+import os
 import shutil
 import subprocess
 import sys
-import time
-from pathlib import Path
 
 from constants import (
     CHROMA_PATH,
@@ -11,160 +11,182 @@ from constants import (
     DICTS_PATH,
     MATCHES_DB_NAME,
     MODEL_PATH,
+    QA_DB_NAME,
     STATE_PATH,
 )
 
 PIPELINE_STEPS = [
     (
-        "Schritt 0: PDF-Bücher in SQLite-Korpus einlesen",
+        0,
         "step_0_create_corpus_books2sqlite.py",
+        "PDF-Bücher in SQLite-Korpus einlesen",
     ),
     (
-        "Schritt 1: Synthetische Q/A-Paare mit Gemini generieren",
+        1,
         "step_1_generate_qa.py",
+        "Synthetische Q/A-Paare mit Gemini generieren",
     ),
     (
-        "Schritt 2: Vokabular-Dictionaries erstellen",
+        2,
         "step_2_create_corpus_sqlite2dicts.py",
+        "Subword-Vokabular (corpus_dicts.pkl) erstellen",
     ),
     (
-        "Schritt 3: Sätze in ChromaDB indizieren",
+        3,
         "step_3_create_corpus_sqlite2chroma.py",
+        "Buchsätze in ChromaDB indexieren",
     ),
     (
-        "Schritt 4: Kontext-Matches in SQLite speichern",
+        4,
         "step_4_create_chroma_matches_db.py",
+        "Kontext-Matches aus ChromaDB berechnen",
     ),
-    ("Schritt 5: Transformer-Modell trainieren", "step_5_train_model.py"),
+    (
+        5,
+        "step_5_train_model.py",
+        "Encoder-Decoder Transformer trainieren",
+    ),
 ]
 
 
-def clean_artifacts(base_dir: Path, keep_qa: bool = False):
-    """Löscht alte Datenbanken, Pickle-Dateien, ChromaDB und alte Modell-Checkpoints."""
-    print("\n" + "-" * 65)
-    print("[CLEANUP] Bereinige alte Datenbanken, Pickle-Dateien und Checkpoints...")
+def clean_chroma_contents(chroma_dir: str):
+    """Leert den Inhalt des Chroma-Ordners, behält aber Ordner und .gitkeep."""
+    if not os.path.exists(chroma_dir):
+        return
 
-    db_dir_path = base_dir / DB_DIR
-    if keep_qa:
-        # Nur Matches-DB löschen, corpus.db (inkl. QA_PAIR) behalten
-        matches_db = db_dir_path / f"{MATCHES_DB_NAME}.db"
-        if matches_db.exists():
-            matches_db.unlink()
-            print(f"  Gelöscht: {matches_db}")
+    for entry in os.listdir(chroma_dir):
+        if entry == ".gitkeep":
+            continue
+        entry_path = os.path.join(chroma_dir, entry)
+        if os.path.isdir(entry_path):
+            shutil.rmtree(entry_path)
+        else:
+            os.remove(entry_path)
+
+    print(f"  Inhalt geleert (außer .gitkeep): {chroma_dir}/")
+
+
+def clean_artifacts(full_reset: bool = False):
+    """Bereinigt Artefakte, schützt aber standardmäßig Q/A-DB und Trainingsstand."""
+    print("Bereinige Index- und Match-Artefakte vor dem Start...")
+
+    files_to_remove = [
+        os.path.join(DB_DIR, f"{MATCHES_DB_NAME}.db"),
+    ]
+
+    if full_reset:
+        print(
+            "[FULL RESET] Lösche auch Buch-Korpus, Vokabular und gespeichertes Modell..."
+        )
+        files_to_remove.extend(
+            [
+                os.path.join(DB_DIR, f"{CORPUS_DB_NAME}.db"),
+                DICTS_PATH,
+                MODEL_PATH,
+                STATE_PATH,
+            ]
+        )
     else:
-        for db_name in (CORPUS_DB_NAME, MATCHES_DB_NAME):
-            db_file = db_dir_path / f"{db_name}.db"
-            if db_file.exists():
-                db_file.unlink()
-                print(f"  Gelöscht: {db_file}")
-
-        if db_dir_path.exists():
-            for extra_db in db_dir_path.glob("*.db"):
-                extra_db.unlink()
-                print(f"  Gelöscht: {extra_db}")
-
-    # Alle Pickle-Dateien im Projektverzeichnis löschen (inkl. DICTS_PATH)
-    dicts_file = base_dir / DICTS_PATH
-    if dicts_file.exists():
-        dicts_file.unlink()
-        print(f"  Gelöscht: {dicts_file}")
-
-    for pkl_file in base_dir.glob("*.pkl"):
-        pkl_file.unlink()
-        print(f"  Gelöscht: {pkl_file}")
-
-    # ChromaDB-Verzeichnis leeren
-    chroma_dir = base_dir / CHROMA_PATH
-    if chroma_dir.exists():
-        shutil.rmtree(chroma_dir)
-        print(f"  Gelöscht: {chroma_dir}/")
-
-    # Alte Modellgewichte & Trainingsstand löschen (verhindert VOCAB_SIZE-Konflikt)
-    for artifact in (MODEL_PATH, STATE_PATH):
-        art_path = base_dir / artifact
-        if art_path.exists():
-            art_path.unlink()
-            print(f"  Gelöscht: {art_path}")
-
-    print("-" * 65)
-
-
-def run_pipeline(start_from: int = 0, skip_steps: set[int] | None = None):
-    skip_steps = skip_steps or set()
-    base_dir = Path(__file__).resolve().parent
-    python_exe = sys.executable
-
-    print("=" * 65)
-    print(f"Starte Trainings-Pipeline mit Interpreter: {python_exe}")
-    print("=" * 65)
-
-    if start_from == 0:
-        # Wenn Schritt 1 übersprungen wird, optional QA-Daten nicht versehentlich verlieren
-        clean_artifacts(
-            base_dir,
-            keep_qa=(
-                1 in skip_steps
-                and (base_dir / DB_DIR / f"{CORPUS_DB_NAME}.db").exists()
-            ),
+        qa_db_file = os.path.join(DB_DIR, f"{QA_DB_NAME}.db")
+        print(
+            f"[INKREMENTELL] '{qa_db_file}', '{DICTS_PATH}' und '{MODEL_PATH}' "
+            "bleiben erhalten."
         )
 
-    pipeline_start = time.time()
+    for file_path in files_to_remove:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+            print(f"  Gelöscht: {file_path}")
 
-    for step_idx, (title, script_name) in enumerate(PIPELINE_STEPS):
-        if step_idx < start_from or step_idx in skip_steps:
-            print(f"\n[ÜBERSPRUNGEN] {title} ({script_name})")
+    clean_chroma_contents(CHROMA_PATH)
+
+
+def parse_skip_steps(skip_arg: str) -> set[int]:
+    """Parst z.B. '1' oder '1,3' in ein Set aus Schritt-Nummern."""
+    if not skip_arg:
+        return set()
+    skipped = set()
+    for part in skip_arg.split(","):
+        part = part.strip()
+        if part:
+            try:
+                skipped.add(int(part))
+            except ValueError as err:
+                raise argparse.ArgumentTypeError(
+                    f"Ungültige Schritt-Nummer bei --skip: '{part}'"
+                ) from err
+    return skipped
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Führt die gesamte Trainings-Pipeline (Schritte 0 bis 5) aus."
+    )
+    parser.add_argument(
+        "start_from",
+        nargs="?",
+        type=int,
+        default=0,
+        choices=[0, 1, 2, 3, 4, 5],
+        help=(
+            "Schritt, ab dem gestartet werden soll (Standard: 0). "
+            "Bei 0 werden neue Bücher ergänzt und Indizes aktualisiert."
+        ),
+    )
+    parser.add_argument(
+        "--skip",
+        type=parse_skip_steps,
+        default=set(),
+        help="Kommagetrennte Liste von Schritten, die übersprungen werden sollen (z.B. --skip 1 oder --skip 3,4).",
+    )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Löscht bei Start ab 0 auch Buch-DB, Vokabular und trainiertes Modell komplett.",
+    )
+    args = parser.parse_args()
+
+    python_exe = sys.executable
+    print("=" * 65)
+    print(f"Starte Trainings-Pipeline mit Interpreter: {python_exe}")
+    if args.skip:
+        print(f"Überspringe Schritte: {sorted(args.skip)}")
+    print("=" * 65)
+
+    if args.start_from == 0:
+        clean_artifacts(full_reset=args.reset)
+
+    for step_num, script_name, description in PIPELINE_STEPS:
+        if step_num < args.start_from or step_num in args.skip:
+            print(f"\n[ÜBERSPRUNGEN] Schritt {step_num}: {description} ({script_name})")
             continue
 
-        script_path = base_dir / script_name
-        if not script_path.exists():
-            raise FileNotFoundError(f"Skript nicht gefunden: {script_path}")
-
         print("\n" + "-" * 65)
-        print(f"[STARTE] {title}")
+        print(f"[STARTE] Schritt {step_num}: {description}")
         print(f"Datei  : {script_name}")
         print("-" * 65)
 
-        step_start = time.time()
-        result = subprocess.run([python_exe, str(script_path)], cwd=base_dir)
+        if not os.path.exists(script_name):
+            print(f"FEHLER: Datei '{script_name}' nicht gefunden!")
+            sys.exit(1)
+
+        result = subprocess.run([python_exe, script_name])
 
         if result.returncode != 0:
+            print("\n" + "!" * 65)
             print(
-                f"\n[ABBRUCH] '{script_name}' wurde mit Fehlercode {result.returncode} beendet."
+                f"FEHLER: Schritt {step_num} ({script_name}) wurde mit Exit-Code {result.returncode} abgebrochen."
             )
+            print(
+                f"Du kannst die Pipeline nach Behebung des Fehlers mit 'python run_pipeline.py {step_num}' fortsetzen."
+            )
+            print("!" * 65)
             sys.exit(result.returncode)
 
-        elapsed = time.time() - step_start
-        print(f"[FERTIG] {title} abgeschlossen in {elapsed:.1f}s.")
-
-    total_elapsed = time.time() - pipeline_start
     print("\n" + "=" * 65)
-    print(
-        f"Gesamte Pipeline erfolgreich abgeschlossen in {total_elapsed / 60:.1f} Minuten!"
-    )
-    print("Du kannst den Chat jetzt mit 'python terminal.py' starten.")
+    print("PIPELINE ERFOLGREICH ABGESCHLOSSEN!")
     print("=" * 65)
 
 
 if __name__ == "__main__":
-    # Aufruf-Beispiele:
-    #   python run_pipeline.py            -> löscht DBs/Pickles/Modell und läuft ab Schritt 0
-    #   python run_pipeline.py 2          -> behält DBs und setzt ab Schritt 2 fort
-    #   python run_pipeline.py 0 --skip 1 -> überspringt Schritt 1
-    arguments = sys.argv[1:]
-    start_step = 0
-    skipped = set()
-
-    argument_index = 0
-    while argument_index < len(arguments):
-        if arguments[argument_index] == "--skip" and argument_index + 1 < len(
-            arguments
-        ):
-            skipped.update(
-                int(step) for step in arguments[argument_index + 1].split(",")
-            )
-            argument_index += 2
-        else:
-            start_step = int(arguments[argument_index])
-            argument_index += 1
-
-    run_pipeline(start_from=start_step, skip_steps=skipped)
+    main()

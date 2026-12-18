@@ -1,53 +1,76 @@
+import os
 import pickle
 
-from constants import CORPUS_DB_NAME, DICTS_PATH, SPECIAL_TOKENS
+from constants import (
+    CORPUS_DB_NAME,
+    DICTS_PATH,
+    MODEL_PATH,
+    QA_DB_NAME,
+    SPECIAL_TOKENS,
+)
 from database_read_write import QAPair, Sentence, get_sqlite_session
 from text_utils import get_bpe
 
 
 def main():
-    with get_sqlite_session(CORPUS_DB_NAME) as corpus_session:
-        bpe = get_bpe()
-        token_to_index = {token: index for index, token in enumerate(SPECIAL_TOKENS)}
-        index_to_token = {index: token for index, token in enumerate(SPECIAL_TOKENS)}
-        next_index = len(SPECIAL_TOKENS)
-
-        sentence_rows = corpus_session.query(Sentence.sentence).all()
-        qa_rows = corpus_session.query(QAPair.question, QAPair.answer).all()
-
-    if not sentence_rows:
-        raise RuntimeError(
-            f"Die Datenbank '{CORPUS_DB_NAME}' ist leer. "
-            "Bitte zuerst Schritt 0 ausführen."
+    if os.path.exists(DICTS_PATH) and os.path.exists(MODEL_PATH):
+        with open(DICTS_PATH, "rb") as vocab_file:
+            existing_vocab = pickle.load(vocab_file)
+        print(
+            f"Bestehendes Modell '{MODEL_PATH}' gefunden. "
+            f"Vokabular ({existing_vocab['vocab_size']} Tokens) bleibt eingefroren, "
+            "damit die Modellgewichte kompatibel bleiben."
         )
+        return
 
-    all_texts = [text for (text,) in sentence_rows if text]
-    for question, answer in qa_rows:
-        if question:
-            all_texts.append(question)
-        if answer:
-            all_texts.append(answer)
+    with (
+        get_sqlite_session(CORPUS_DB_NAME) as corpus_session,
+        get_sqlite_session(QA_DB_NAME) as qa_session,
+    ):
+        sentence_rows = corpus_session.query(Sentence.sentence).all()
+        qa_rows = qa_session.query(QAPair.question, QAPair.answer).all()
 
-    for source_text in all_texts:
-        for token_id in bpe.encode(source_text):
-            if token_id not in token_to_index:
-                token_to_index[token_id] = next_index
-                index_to_token[next_index] = token_id
-                next_index += 1
+    bpe = get_bpe()
+    unique_bpe_ids = set()
 
-    print(f"Vokabulargröße: {len(token_to_index)} (inkl. {len(qa_rows)} QA-Paare)")
+    for (sentence_text,) in sentence_rows:
+        if sentence_text:
+            unique_bpe_ids.update(bpe.encode(sentence_text))
+
+    for question_text, answer_text in qa_rows:
+        if question_text:
+            unique_bpe_ids.update(bpe.encode(question_text))
+        if answer_text:
+            unique_bpe_ids.update(bpe.encode(answer_text))
+
+    sorted_bpe_ids = sorted(unique_bpe_ids)
+    token_to_index = {}
+    index_to_token = {}
+
+    for index, special_token in enumerate(SPECIAL_TOKENS):
+        token_to_index[special_token] = index
+        index_to_token[index] = special_token
+
+    offset = len(SPECIAL_TOKENS)
+    for idx, bpe_id in enumerate(sorted_bpe_ids):
+        token_index = offset + idx
+        token_to_index[bpe_id] = token_index
+        index_to_token[token_index] = bpe_id
+
+    vocab_size = len(token_to_index)
+    vocab_payload = {
+        "token_to_index": token_to_index,
+        "index_to_token": index_to_token,
+        "vocab_size": vocab_size,
+    }
 
     with open(DICTS_PATH, "wb") as vocab_file:
-        pickle.dump(
-            {
-                "tkn_to_idx": token_to_index,
-                "idx_to_tkn": index_to_token,
-                "vocab_size": len(token_to_index),
-            },
-            vocab_file,
-        )
+        pickle.dump(vocab_payload, vocab_file)
 
-    print(f"{DICTS_PATH} erfolgreich gespeichert.")
+    print(
+        f"Vokabular mit {vocab_size} Tokens aus {len(sentence_rows)} Sätzen "
+        f"und {len(qa_rows)} QA-Paaren gespeichert in '{DICTS_PATH}'."
+    )
 
 
 if __name__ == "__main__":

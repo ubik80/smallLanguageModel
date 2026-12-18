@@ -8,6 +8,13 @@ from constants import DB_DIR
 Base = declarative_base()
 
 
+class Book(Base):
+    __tablename__ = "BOOK"
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename = mapped_column(String(255), nullable=False)
+    file_hash = mapped_column(String(64), unique=True, index=True, nullable=False)
+
+
 class Sentence(Base):
     __tablename__ = "SENTENCE"
     id = mapped_column(Integer, primary_key=True, autoincrement=True)
