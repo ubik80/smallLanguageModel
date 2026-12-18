@@ -46,7 +46,7 @@ Unlike projects that simply wrap an external LLM API, this repository implements
   * Incrementally computes Top-3 (`TOP_K=3`) semantic context snippets per book (`book_id`) for newly added sentences while explicitly filtering out the query sentence (`id`) and the target sentence (`id + 1`) to avoid target leakage.
 * **Synthetic Q/A Augmentation & Balanced Batching (`step_1_generate_qa.py` & `input_generator_db_10.py`):**
   * Pure next-sentence prediction on novels teaches narrative continuation rather than direct question answering; the batch generator (`input_generator_db_10.py`) therefore mixes **80% narrative continuations** with **20% synthetic Q/A pairs** (`QA_SAMPLE_RATIO=0.2`).
-  * Uses the **Google Gemini API** (`gemini-2.5-flash-lite`) with **Pydantic Structured Outputs** to generate stylistically consistent question-answer pairs across randomly sampled book passages, complete with SHA-256 deduplication, rate-limit handling, exponential backoff retries, and resumable state tracking.
+  * Uses the **Google Gemini API** (`gemini-3.5-flash-lite`) with **Pydantic Structured Outputs** to generate stylistically consistent question-answer pairs across randomly sampled book passages, complete with SHA-256 deduplication, rate-limit handling, exponential backoff retries, and resumable state tracking.
 * **Optimized Inference Engine (`terminal.py`):**
   * Uses a compiled `@tf.function` graph with fixed tensor signatures for fast CPU/GPU generation (lightweight enough to run on a **Raspberry Pi 4/5**).
   * Implements **Top-p (Nucleus) Sampling**, temperature scaling, repetition penalty, special-token masking, and hot-reloading of model checkpoints during training (`/reload`).
