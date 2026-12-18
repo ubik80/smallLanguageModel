@@ -28,10 +28,11 @@ from text_utils import (
     normalize_text,
 )
 from transformer_layers import (
-    DecoderBlock,
-    EncoderBlock,
+    CUSTOM_OBJECTS,
     PositionalEncoding,
     TiedOutputProjection,
+    TransformerDecoderBlock,
+    TransformerEncoderBlock,
 )
 
 
@@ -50,12 +51,7 @@ class ChatRuntime:
 
 
 def get_custom_objects() -> dict:
-    return {
-        "PositionalEncoding": PositionalEncoding,
-        "EncoderBlock": EncoderBlock,
-        "DecoderBlock": DecoderBlock,
-        "TiedOutputProjection": TiedOutputProjection,
-    }
+    return CUSTOM_OBJECTS
 
 
 def build_predict_fn(model: tf.keras.Model):
