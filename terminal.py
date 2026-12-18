@@ -1,437 +1,346 @@
+from collections import deque
+from dataclasses import dataclass
 import os
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
-import json
-from collections import deque
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Callable
-
 import chromadb
 import numpy as np
 import tensorflow as tf
-from tensorflow import keras
 
 from constants import (
-    CHROMA_CANDIDATE_RESULTS,
     CHROMA_COLLECTION_NAME,
     CHROMA_PATH,
-    CORPUS_DB_NAME,
     DEFAULT_REPETITION_PENALTY,
     DEFAULT_TEMPERATURE,
     DEFAULT_TOP_P,
+    DICTS_PATH,
     MAX_DEC_LEN,
     MAX_ENC_LEN,
     MAX_HISTORY_TURNS,
     MODEL_PATH,
-    STATE_PATH,
     TOP_K_CONTEXT,
 )
-from database_read_write import Sentence, get_sqlite_session
 from text_utils import (
     build_encoder_sequence,
     decode_tokens,
-    encode_text,
     load_vocab,
     normalize_text,
 )
-from transformer_layers import CUSTOM_OBJECTS
-
-HISTORY_REPEAT_PENALTY = 1.15
-MIN_RETRIEVED_CHARS = 35
-PROJECT_DIR = Path(__file__).resolve().parent
+from transformer_layers import (
+    DecoderBlock,
+    EncoderBlock,
+    PositionalEncoding,
+    TiedOutputProjection,
+)
 
 
 @dataclass
 class ChatRuntime:
-    token_to_index: dict[str | int, int]
-    index_to_token: dict[int, str | int]
+    tkn_to_idx: dict
+    idx_to_tkn: dict
     pad_id: int
     unk_id: int
     sos_id: int
     eos_id: int
-    special_block_ids: np.ndarray
-    sentence_lookup: dict[int, tuple[int, str]]
-    inference_fn: Callable[..., tf.Tensor]
-    collection: Any
+    sep_id: int
+    model: tf.keras.Model
+    collection: chromadb.Collection
+    predict_step: callable
 
 
-def load_sentence_lookup() -> dict[int, tuple[int, str]]:
-    """Lädt Buchsätze für den schnellen Lookup benachbarter Sätze."""
-    with get_sqlite_session(CORPUS_DB_NAME) as session:
-        rows = session.query(
-            Sentence.id,
-            Sentence.book_id,
-            Sentence.sentence,
-        ).all()
+def get_custom_objects() -> dict:
     return {
-        sentence_id: (book_id, text.strip())
-        for sentence_id, book_id, text in rows
-        if text
+        "PositionalEncoding": PositionalEncoding,
+        "EncoderBlock": EncoderBlock,
+        "DecoderBlock": DecoderBlock,
+        "TiedOutputProjection": TiedOutputProjection,
     }
 
 
-def get_current_epoch() -> int | str:
-    state_file = PROJECT_DIR / STATE_PATH
-    try:
-        with state_file.open("r", encoding="utf-8") as state_stream:
-            state = json.load(state_stream)
-    except FileNotFoundError:
-        return "?"
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        print(f"Warnung: Trainingsstand konnte nicht gelesen werden: {error}")
-        return "?"
-
-    completed_epochs = (
-        state.get("completed_epochs") if isinstance(state, dict) else None
-    )
-    if isinstance(completed_epochs, int) and not isinstance(completed_epochs, bool):
-        return completed_epochs
-    return "?"
-
-
-def expand_with_neighbors(
-    sentence_id: int,
-    fallback_document: str,
-    sentence_lookup: dict[int, tuple[int, str]],
-) -> str:
-    """Erweitert einen Treffer um direkte Nachbarsätze aus demselben Buch."""
-    entry = sentence_lookup.get(sentence_id)
-    if not entry:
-        return fallback_document.strip()
-
-    book_id, center_text = entry
-    passage_parts = []
-
-    previous_entry = sentence_lookup.get(sentence_id - 1)
-    if previous_entry and previous_entry[0] == book_id:
-        passage_parts.append(previous_entry[1])
-
-    passage_parts.append(center_text)
-
-    next_entry = sentence_lookup.get(sentence_id + 1)
-    if next_entry and next_entry[0] == book_id:
-        passage_parts.append(next_entry[1])
-
-    return " ".join(passage_parts)
-
-
-def build_inference_fn(pad_id: int) -> Callable[..., tf.Tensor]:
-    loaded_model = keras.models.load_model(
-        MODEL_PATH,
-        custom_objects=CUSTOM_OBJECTS,
-        compile=False,
-    )
-
+def build_predict_fn(model: tf.keras.Model):
     @tf.function(
         input_signature=[
             tf.TensorSpec(shape=[1, MAX_ENC_LEN], dtype=tf.int32),
             tf.TensorSpec(shape=[1, MAX_DEC_LEN], dtype=tf.int32),
-        ],
-        jit_compile=False,
+        ]
     )
-    def fast_forward(encoder_input, decoder_input):
-        return loaded_model([encoder_input, decoder_input], training=False)
+    def predict_step(enc_input, dec_input):
+        return model([enc_input, dec_input], training=False)
 
-    dummy_encoder = tf.fill(
-        [1, MAX_ENC_LEN],
-        tf.constant(pad_id, dtype=tf.int32),
+    return predict_step
+
+
+def load_model_and_stepper() -> tuple[tf.keras.Model, callable]:
+    if not os.path.exists(MODEL_PATH):
+        raise FileNotFoundError(
+            f"Modell '{MODEL_PATH}' nicht gefunden. Bitte zuerst step_5_train_model.py ausführen."
+        )
+    model = tf.keras.models.load_model(
+        MODEL_PATH,
+        custom_objects=get_custom_objects(),
+        compile=False,
     )
-    dummy_decoder = tf.fill(
-        [1, MAX_DEC_LEN],
-        tf.constant(pad_id, dtype=tf.int32),
-    )
-    fast_forward(dummy_encoder, dummy_decoder)
-    return fast_forward
+    predict_step = build_predict_fn(model)
+    return model, predict_step
 
 
 def load_chat_runtime() -> ChatRuntime:
-    token_to_index, index_to_token, _ = load_vocab()
-    pad_id = token_to_index["<PAD>"]
-    cls_id = token_to_index["<CLS>"]
-    unk_id = token_to_index["<UNK>"]
-    sos_id = token_to_index["<SOS>"]
-    eos_id = token_to_index["<EOS>"]
-    sep_id = token_to_index["<SEP>"]
+    if not os.path.exists(DICTS_PATH):
+        raise FileNotFoundError(
+            f"Vokabular '{DICTS_PATH}' nicht gefunden. Bitte zuerst step_2 ausführen."
+        )
 
-    sentence_lookup = load_sentence_lookup()
-    inference_fn = build_inference_fn(pad_id)
-    chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)
-    collection = chroma_client.get_collection(CHROMA_COLLECTION_NAME)
+    tkn_to_idx, idx_to_tkn, _ = load_vocab(DICTS_PATH)
+    pad_id = tkn_to_idx["<PAD>"]
+    unk_id = tkn_to_idx["<UNK>"]
+    sos_id = tkn_to_idx["<SOS>"]
+    eos_id = tkn_to_idx["<EOS>"]
+    sep_id = tkn_to_idx["<SEP>"]
+
+    model, predict_step = load_model_and_stepper()
+
+    client = chromadb.PersistentClient(path=CHROMA_PATH)
+    collection = client.get_or_create_collection(name=CHROMA_COLLECTION_NAME)
 
     return ChatRuntime(
-        token_to_index=token_to_index,
-        index_to_token=index_to_token,
+        tkn_to_idx=tkn_to_idx,
+        idx_to_tkn=idx_to_tkn,
         pad_id=pad_id,
         unk_id=unk_id,
         sos_id=sos_id,
         eos_id=eos_id,
-        special_block_ids=np.array(
-            [pad_id, cls_id, unk_id, sos_id, sep_id],
-            dtype=np.int32,
-        ),
-        sentence_lookup=sentence_lookup,
-        inference_fn=inference_fn,
+        sep_id=sep_id,
+        model=model,
         collection=collection,
+        predict_step=predict_step,
     )
 
 
-def apply_penalty(logits: np.ndarray, token_ids, penalty: float):
-    if not token_ids or penalty == 1.0:
-        return
-    unique_ids = np.fromiter(set(token_ids), dtype=np.int32)
-    positive_logits = logits[unique_ids] > 0
-    logits[unique_ids[positive_logits]] /= penalty
-    logits[unique_ids[~positive_logits]] *= penalty
+def retrieve_context(
+    runtime: ChatRuntime, query_text: str
+) -> tuple[list[str], list[float]]:
+    clean_query = normalize_text(query_text)
+    if not clean_query:
+        return [], []
+
+    total_docs = runtime.collection.count()
+    if total_docs == 0:
+        return [], []
+
+    n_results = min(TOP_K_CONTEXT, total_docs)
+    results = runtime.collection.query(
+        query_texts=[clean_query],
+        n_results=n_results,
+        include=["documents", "distances"],
+    )
+
+    if not results or not results["documents"] or not results["documents"][0]:
+        return [], []
+
+    docs = results["documents"][0]
+    distances = results["distances"][0] if results.get("distances") else []
+    return docs, distances
 
 
 def sample_top_p(
-    logits,
-    generated_ids,
-    special_block_ids,
-    recent_bot_ids=None,
-    temperature=DEFAULT_TEMPERATURE,
-    top_p=DEFAULT_TOP_P,
-    repetition_penalty=DEFAULT_REPETITION_PENALTY,
-):
-    logits = np.array(logits, dtype=np.float64)
+    logits: np.ndarray,
+    generated_ids: list[int],
+    forbidden_ids: set[int],
+    temperature: float = DEFAULT_TEMPERATURE,
+    top_p: float = DEFAULT_TOP_P,
+    repetition_penalty: float = DEFAULT_REPETITION_PENALTY,
+) -> int:
+    logits = logits.astype(np.float64).copy()
 
-    apply_penalty(logits, recent_bot_ids, HISTORY_REPEAT_PENALTY)
-    apply_penalty(logits, generated_ids, repetition_penalty)
+    # Verbotene Sonderzeichen (<PAD>, <UNK>, <SOS>, <SEP>) ausmaskieren
+    for token_id in forbidden_ids:
+        if 0 <= token_id < len(logits):
+            logits[token_id] = -1e9
 
-    logits[special_block_ids] = -1e9
+    # Repetition Penalty auf bereits generierte Tokens anwenden
+    if repetition_penalty != 1.0 and generated_ids:
+        for token_id in set(generated_ids):
+            if 0 <= token_id < len(logits) and logits[token_id] > -1e8:
+                if logits[token_id] > 0:
+                    logits[token_id] /= repetition_penalty
+                else:
+                    logits[token_id] *= repetition_penalty
 
-    logits = logits / max(temperature, 1e-5)
-    exp_logits = np.exp(logits - np.max(logits))
-    probabilities = exp_logits / np.sum(exp_logits)
+    # Temperatur-Skalierung
+    temp = max(temperature, 1e-5)
+    logits = logits / temp
 
-    sorted_indices = np.argsort(probabilities)[::-1]
-    sorted_probabilities = probabilities[sorted_indices]
-    cumulative_probabilities = np.cumsum(sorted_probabilities)
+    # Numerisch stabiler Softmax
+    logits -= np.max(logits)
+    exp_logits = np.exp(logits)
+    probs = exp_logits / np.sum(exp_logits)
 
-    cutoff = np.searchsorted(cumulative_probabilities, top_p) + 1
-    top_indices = sorted_indices[:cutoff]
-    top_probabilities = sorted_probabilities[:cutoff]
-    top_probabilities /= np.sum(top_probabilities)
+    # Top-p (Nucleus) Filtering
+    sorted_indices = np.argsort(probs)[::-1]
+    sorted_probs = probs[sorted_indices]
+    cumulative_probs = np.cumsum(sorted_probs)
 
-    return int(np.random.choice(top_indices, p=top_probabilities))
+    cutoff_mask = cumulative_probs > top_p
+    # Mindestens das wahrscheinlichste Token behalten
+    if len(cutoff_mask) > 0:
+        cutoff_mask[0] = False
+    sorted_probs[cutoff_mask] = 0.0
+
+    prob_sum = np.sum(sorted_probs)
+    if prob_sum <= 0.0 or np.isnan(prob_sum):
+        return int(sorted_indices[0])
+
+    sorted_probs /= prob_sum
+    chosen_idx = np.random.choice(sorted_indices, p=sorted_probs)
+    return int(chosen_idx)
 
 
-class MurakamiChatSession:
-    def __init__(
-        self,
-        runtime: ChatRuntime,
-        max_turns=MAX_HISTORY_TURNS,
-        debug=False,
-    ):
-        self.runtime = runtime
-        self.user_history = deque(maxlen=max_turns)
-        self.recent_bot_token_ids = deque(maxlen=60)
-        self.debug = debug
+def generate_response(
+    runtime: ChatRuntime,
+    enc_ids: list[int],
+) -> tuple[str, list[int]]:
+    # Encoder-Input auf fixe Länge MAX_ENC_LEN padden
+    padded_enc = np.full((1, MAX_ENC_LEN), runtime.pad_id, dtype=np.int32)
+    enc_slice = enc_ids[:MAX_ENC_LEN]
+    padded_enc[0, : len(enc_slice)] = enc_slice
 
-    def reset(self):
-        self.user_history.clear()
-        self.recent_bot_token_ids.clear()
+    # Decoder startet mit <SOS>
+    dec_tokens = [runtime.sos_id]
+    forbidden_ids = {
+        runtime.pad_id,
+        runtime.unk_id,
+        runtime.sos_id,
+        runtime.sep_id,
+    }
 
-    def retrieve_context(
-        self,
-        search_query: str,
-    ) -> list[tuple[str, float | None]]:
-        """Sucht passende Passagen und ergänzt direkte Nachbarsätze."""
-        results = self.runtime.collection.query(
-            query_texts=[search_query],
-            n_results=max(TOP_K_CONTEXT, CHROMA_CANDIDATE_RESULTS),
+    for step in range(MAX_DEC_LEN - 1):
+        padded_dec = np.full((1, MAX_DEC_LEN), runtime.pad_id, dtype=np.int32)
+        padded_dec[0, : len(dec_tokens)] = dec_tokens
+
+        logits = runtime.predict_step(
+            tf.convert_to_tensor(padded_enc),
+            tf.convert_to_tensor(padded_dec),
         )
-        ids = results["ids"][0] if results and results.get("ids") else []
-        documents = (
-            results["documents"][0] if results and results.get("documents") else []
-        )
-        distances = (
-            results["distances"][0] if results and results.get("distances") else []
-        )
+        next_token_logits = logits[0, step, :].numpy()
 
-        selected_passages = []
-        seen_passages = set()
-        used_sentence_ids = set()
-
-        for index, document in enumerate(documents):
-            clean_document = document.strip()
-            if len(clean_document) < MIN_RETRIEVED_CHARS:
-                continue
-
-            sentence_id = (
-                int(ids[index])
-                if index < len(ids) and str(ids[index]).isdigit()
-                else -1
-            )
-            if sentence_id != -1 and any(
-                abs(sentence_id - previous_id) <= 1 for previous_id in used_sentence_ids
-            ):
-                continue
-
-            if sentence_id != -1:
-                passage = expand_with_neighbors(
-                    sentence_id,
-                    clean_document,
-                    self.runtime.sentence_lookup,
-                )
-            else:
-                passage = clean_document
-
-            if passage in seen_passages:
-                continue
-
-            seen_passages.add(passage)
-            if sentence_id != -1:
-                used_sentence_ids.add(sentence_id)
-            distance = distances[index] if index < len(distances) else None
-            selected_passages.append((passage, distance))
-
-            if len(selected_passages) >= TOP_K_CONTEXT:
-                break
-
-        return selected_passages
-
-    def reply(self, user_input, temperature=DEFAULT_TEMPERATURE):
-        clean_input = normalize_text(user_input)
-        self.user_history.append(clean_input)
-
-        search_query = " ".join(self.user_history)
-        passages_with_distances = self.retrieve_context(search_query)
-        context_text = " ".join(passage for passage, _ in passages_with_distances)
-
-        encoder_sequence = build_encoder_sequence(
-            clean_input,
-            context_text,
-            self.runtime.token_to_index,
-            MAX_ENC_LEN,
+        next_id = sample_top_p(
+            logits=next_token_logits,
+            generated_ids=dec_tokens[1:],
+            forbidden_ids=forbidden_ids,
         )
 
-        if self.debug:
-            unknown_count = encoder_sequence.count(self.runtime.unk_id)
-            input_token_count = len(
-                encode_text(
-                    clean_input,
-                    self.runtime.token_to_index,
-                    self.runtime.unk_id,
-                )
-            )
-            context_token_count = (
-                max(0, len(encoder_sequence) - input_token_count - 2)
-                if context_text
-                else 0
-            )
-            print("\n[DEBUG]")
-            print(f"  Chroma-Query : {search_query}")
-            for index, (passage, distance) in enumerate(passages_with_distances):
-                distance_text = (
-                    f" (Distanz: {distance:.4f})" if distance is not None else ""
-                )
-                print(f"  Passage {index + 1}{distance_text}: {passage}")
-            print(
-                f"  Encoder-Tokens: {len(encoder_sequence)}/{MAX_ENC_LEN} "
-                f"(Kontext: {context_token_count}, Input: {input_token_count}, "
-                f"<UNK>: {unknown_count})"
-            )
+        if next_id == runtime.eos_id:
+            break
 
-        encoder_array = np.full(
-            (1, MAX_ENC_LEN),
-            self.runtime.pad_id,
-            dtype=np.int32,
-        )
-        encoder_array[0, : len(encoder_sequence)] = encoder_sequence
-        encoder_tensor = tf.constant(encoder_array, dtype=tf.int32)
+        dec_tokens.append(next_id)
 
-        decoder_array = np.full(
-            (1, MAX_DEC_LEN),
-            self.runtime.pad_id,
-            dtype=np.int32,
-        )
-        decoder_array[0, 0] = self.runtime.sos_id
+    response_ids = dec_tokens[1:]
+    response_text = decode_tokens(response_ids, runtime.idx_to_tkn)
+    return response_text, response_ids
 
-        generated_model_ids = []
-        for step in range(MAX_DEC_LEN - 1):
-            decoder_tensor = tf.constant(decoder_array, dtype=tf.int32)
-            logits = self.runtime.inference_fn(
-                encoder_tensor,
-                decoder_tensor,
-            ).numpy()[0, step]
 
-            next_token_id = sample_top_p(
-                logits,
-                generated_model_ids,
-                self.runtime.special_block_ids,
-                recent_bot_ids=self.recent_bot_token_ids,
-                temperature=temperature,
-            )
-            if next_token_id == self.runtime.eos_id:
-                break
+def print_debug_info(
+    runtime: ChatRuntime,
+    docs: list[str],
+    distances: list[float],
+    enc_ids: list[int],
+    resp_ids: list[int],
+) -> None:
+    print("\n--- [DEBUG INFO] ---")
+    print(f"ChromaDB Treffer ({len(docs)}):")
+    if not docs:
+        print("  (keine Treffer / Collection leer)")
+    for idx, doc in enumerate(docs):
+        dist_str = f"{distances[idx]:.4f}" if idx < len(distances) else "n/a"
+        print(f"  [{idx + 1}] (dist={dist_str}): {doc}")
 
-            generated_model_ids.append(next_token_id)
-            decoder_array[0, step + 1] = next_token_id
-
-        self.recent_bot_token_ids.extend(generated_model_ids)
-        return decode_tokens(generated_model_ids, self.runtime.index_to_token)
+    unk_count = sum(1 for tid in enc_ids if tid == runtime.unk_id)
+    unk_ratio = (unk_count / len(enc_ids) * 100.0) if enc_ids else 0.0
+    print(
+        f"Encoder Tokens: {len(enc_ids)}/{MAX_ENC_LEN} | "
+        f"<UNK>-Anteil: {unk_count} ({unk_ratio:.1f}%)"
+    )
+    print(f"Decoder Tokens: {len(resp_ids)}/{MAX_DEC_LEN - 1}")
+    print("--------------------\n")
 
 
 def main():
+    print("Lade Chat-Runtime (Vokabular, Modell & ChromaDB)...")
     runtime = load_chat_runtime()
-    chat = MurakamiChatSession(
-        runtime,
-        max_turns=MAX_HISTORY_TURNS,
-        debug=False,
-    )
-    current_temperature = DEFAULT_TEMPERATURE
     print(
-        f"Murakami-Chat bereit! "
-        f"(Geladener Stand: Epoche {get_current_epoch()} | "
-        f"Temp: {current_temperature})"
+        f"Bereit! Vokabular: {len(runtime.tkn_to_idx)} Tokens | "
+        f"ChromaDB Einträge: {runtime.collection.count()}"
     )
-    print("Befehle: '/debug', '/reload', '/reset', '/temp 0.7', 'exit'")
+    print(
+        "Befehle: /debug (Details an/aus), /reload (Modell neu laden), "
+        "/reset (Historie löschen), exit\n"
+    )
+
+    debug_mode = False
+    history = deque(maxlen=MAX_HISTORY_TURNS * 2)
 
     while True:
-        user_text = input("\nDu: ").strip()
-        command = user_text.lower()
-
-        if command in ("exit", "quit"):
+        try:
+            user_input = input("Du: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nChat beendet.")
             break
-        if command == "/debug":
-            chat.debug = not chat.debug
-            status = "AKTIVIERT" if chat.debug else "DEAKTIVIERT"
-            print(f"--- Debug-Modus {status} ---")
+
+        if not user_input:
             continue
-        if command == "/reset":
-            chat.reset()
-            print("--- Gedächtnis gelöscht ---")
+
+        cmd = user_input.lower()
+        if cmd in ("exit", "quit"):
+            print("Chat beendet.")
+            break
+
+        if cmd == "/debug":
+            debug_mode = not debug_mode
+            print(f"[System] Debug-Modus ist jetzt {'AN' if debug_mode else 'AUS'}.\n")
             continue
-        if command.startswith("/temp "):
+
+        if cmd == "/reset":
+            history.clear()
+            print("[System] Gesprächsverlauf gelöscht.\n")
+            continue
+
+        if cmd == "/reload":
             try:
-                current_temperature = float(command.split()[1])
-                print(f"--- Temperatur auf {current_temperature} gesetzt ---")
-            except (IndexError, ValueError):
-                print("--- Nutzung: /temp 0.65 ---")
-            continue
-        if command == "/reload":
-            print("--- Lade Modell-Checkpoint neu... ---")
-            try:
-                runtime.inference_fn = build_inference_fn(runtime.pad_id)
-                print(
-                    f"--- Erfolgreich aktualisiert "
-                    f"(Stand: Epoche {get_current_epoch()}) ---"
-                )
-            except Exception as error:
-                print(
-                    f"--- Fehler beim Neuladen "
-                    f"(evtl. wird gerade gespeichert): {error} ---"
-                )
-            continue
-        if not user_text:
+                print("[System] Lade aktuellen Modell-Checkpoint neu...")
+                model, predict_step = load_model_and_stepper()
+                runtime.model = model
+                runtime.predict_step = predict_step
+                print("[System] Modell erfolgreich aktualisiert!\n")
+            except Exception as e:
+                print(f"[Fehler] Konnte Modell nicht neu laden: {e}\n")
             continue
 
-        answer = chat.reply(user_text, temperature=current_temperature)
-        print(f"Bot: {answer}")
+        # RAG-Kontext aus aktueller Eingabe + letzter Historie abrufen
+        rag_query = " ".join([*history, user_input])
+        docs, distances = retrieve_context(runtime, rag_query)
+        context_str = " ".join(docs)
+
+        # Encoder-Sequenz exakt wie im Training aufbauen
+        enc_ids = build_encoder_sequence(
+            current_text=user_input,
+            context_text=context_str,
+            tkn_to_idx=runtime.tkn_to_idx,
+            max_enc_len=MAX_ENC_LEN,
+        )
+
+        response_text, resp_ids = generate_response(runtime, enc_ids)
+        if not response_text:
+            response_text = "..."
+
+        print(f"Bot: {response_text}\n")
+
+        if debug_mode:
+            print_debug_info(runtime, docs, distances, enc_ids, resp_ids)
+
+        history.append(user_input)
+        history.append(response_text)
 
 
-if __name__ == "__main__":
+if __name__ == "main":
     main()

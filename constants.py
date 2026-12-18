@@ -14,7 +14,7 @@ CHROMA_COLLECTION_NAME = "sentences"
 
 # --- Tokenizer & Textverarbeitung ---
 BPE_ENCODING_NAME = "p50k_base"
-SPECIAL_TOKENS = ["<PAD>", "<CLS>", "<UNK>", "<SOS>", "<EOS>", "<SEP>"]
+SPECIAL_TOKENS = ["<PAD>", "<UNK>", "<SOS>", "<EOS>", "<SEP>"]
 MIN_SENTENCE_LENGTH = 16
 
 # --- Synthetische QA-Generierung (Gemini) ---

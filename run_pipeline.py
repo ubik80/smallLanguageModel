@@ -67,31 +67,28 @@ def clean_chroma_contents(chroma_dir: str):
 
 
 def clean_artifacts(full_reset: bool = False):
-    """Bereinigt Artefakte, schützt aber standardmäßig Q/A-DB und Trainingsstand."""
-    print("Bereinige Index- und Match-Artefakte vor dem Start...")
+    """Bereinigt Artefakte nur bei --reset (qa_pairs_corpus.db bleibt immer erhalten)."""
+    qa_db_file = os.path.join(DB_DIR, f"{QA_DB_NAME}.db")
 
+    if not full_reset:
+        matches_db_file = os.path.join(DB_DIR, f"{MATCHES_DB_NAME}.db")
+        print(
+            f"[INKREMENTELL] Bestehende Datenbanken ('{qa_db_file}', '{matches_db_file}'), "
+            f"'{CHROMA_PATH}/', '{DICTS_PATH}' und '{MODEL_PATH}' bleiben erhalten."
+        )
+        return
+
+    print(
+        f"[FULL RESET] Lösche Buch-Korpus, Chroma-Index, Matches, Vokabular und "
+        f"gespeichertes Modell ('{qa_db_file}' bleibt erhalten)..."
+    )
     files_to_remove = [
+        os.path.join(DB_DIR, f"{CORPUS_DB_NAME}.db"),
         os.path.join(DB_DIR, f"{MATCHES_DB_NAME}.db"),
+        DICTS_PATH,
+        MODEL_PATH,
+        STATE_PATH,
     ]
-
-    if full_reset:
-        print(
-            "[FULL RESET] Lösche auch Buch-Korpus, Vokabular und gespeichertes Modell..."
-        )
-        files_to_remove.extend(
-            [
-                os.path.join(DB_DIR, f"{CORPUS_DB_NAME}.db"),
-                DICTS_PATH,
-                MODEL_PATH,
-                STATE_PATH,
-            ]
-        )
-    else:
-        qa_db_file = os.path.join(DB_DIR, f"{QA_DB_NAME}.db")
-        print(
-            f"[INKREMENTELL] '{qa_db_file}', '{DICTS_PATH}' und '{MODEL_PATH}' "
-            "bleiben erhalten."
-        )
 
     for file_path in files_to_remove:
         if os.path.exists(file_path):

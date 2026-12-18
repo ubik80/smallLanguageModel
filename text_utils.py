@@ -73,17 +73,16 @@ def build_encoder_sequence(
     tkn_to_idx: dict,
     max_enc_len: int,
 ) -> list[int]:
-    """Erstellt die einheitliche Encoder-Sequenz: [Kontext] + <SEP> + [Input] + <CLS>."""
     unk_id = tkn_to_idx["<UNK>"]
     sep_id = tkn_to_idx["<SEP>"]
-    cls_id = tkn_to_idx["<CLS>"]
 
     curr_tokens = encode_text(current_text, tkn_to_idx, unk_id)[: max_enc_len // 2]
 
     context_tokens = []
     if context_text:
-        max_ctx_len = max_enc_len - len(curr_tokens) - 2
+        # 1 Platz reservieren für <SEP> (kein <CLS> mehr nötig)
+        max_ctx_len = max_enc_len - len(curr_tokens) - 1
         c_tokens = encode_text(context_text, tkn_to_idx, unk_id)[:max_ctx_len]
         context_tokens = c_tokens + [sep_id]
 
-    return (context_tokens + curr_tokens)[: max_enc_len - 1] + [cls_id]
+    return (context_tokens + curr_tokens)[:max_enc_len]
