@@ -6,8 +6,6 @@
 
 An end-to-end **Retrieval-Augmented Generation (RAG) Encoder-Decoder Transformer** built from scratch in TensorFlow/Keras, trained on literary works to generate atmospheric, context-aware conversational responses.
 
-Unlike projects that simply wrap an external LLM API, this repository implements the full ML lifecycle: PDF ingestion, custom subword vocabulary construction, incremental vector-based context mining, synthetic Q/A data augmentation via structured LLM outputs, custom Transformer layers with weight tying, and a low-latency interactive CLI with Top-p sampling.
-
 ---
 
 ## Architecture & Pipeline Overview
@@ -32,30 +30,6 @@ Unlike projects that simply wrap an external LLM API, this repository implements
                   Interactive Chat CLI (terminal.py)
                           (Live ChromaDB history query + Top-p Nucleus Sampling)
 ```
-
----
-
-## Key Technical Highlights
-
-* **Custom Transformer Architecture (`transformer_layers.py` & `step_5_train_model.py`):**
-  * Built from scratch in TensorFlow/Keras using **Mixed Precision (`mixed_float16`)** with a `LossScaleOptimizer` wrapper around `AdamW` (`weight_decay=1e-4`, `global_clipnorm=1.0`) and cosine-decayed warmup learning rate (`MAX_LR=5e-4`).
-  * 3 Encoder & 3 Decoder blocks (`EMBED_DIM=256`, `NUM_HEADS=4`, `FF_DIM=1024`, `DROPOUT=0.2`, `MAX_ENC_LEN=256`, `MAX_DEC_LEN=128`) with GELU feed-forward networks and causal attention masking.
-  * **Weight Tying (`TiedOutputProjection`):** Shares weights between the token embedding layer and the final output projection matrix, reducing parameter count and improving generalization on compact corpora.
-* **Leakage-Free Incremental RAG Context Mining (`step_3` & `step_4`):**
-  * Incrementally embeds new corpus sentences into a local **ChromaDB** vector store (`cosine` space) with `book_id` metadata using batch upserts, skipping already indexed sentences.
-  * Incrementally computes Top-3 (`TOP_K=3`) semantic context snippets per book (`book_id`) for newly added sentences while explicitly filtering out the query sentence (`id`) and the target sentence (`id + 1`) to avoid target leakage.
-* **Synthetic Q/A Augmentation & Balanced Batching (`step_1_generate_qa.py` & `input_generator_db_10.py`):**
-  * Pure next-sentence prediction on novels teaches narrative continuation rather than direct question answering; the batch generator (`input_generator_db_10.py`) therefore mixes **80% narrative continuations** with **20% synthetic Q/A pairs** (`QA_SAMPLE_RATIO=0.2`).
-  * Uses the **Google Gemini API** (`gemini-3.5-flash-lite`) with **Pydantic Structured Outputs** to generate stylistically consistent question-answer pairs across randomly sampled book passages, complete with SHA-256 deduplication, rate-limit handling, exponential backoff retries, and resumable state tracking.
-* **Optimized Inference Engine (`terminal.py`):**
-  * Uses a compiled `@tf.function` graph with fixed tensor signatures for fast CPU/GPU generation (lightweight enough to run on a **Raspberry Pi 4/5**).
-  * Implements **Top-p (Nucleus) Sampling**, temperature scaling, repetition penalty, special-token masking, and hot-reloading of model checkpoints during training (`/reload`).
-  * Loads the vocabulary, sentence lookup, model, and Chroma collection when the chat starts, rather than as a side effect of importing the module. These resources are grouped in a `ChatRuntime`.
-* **Incremental & Import-Safe Pipeline:**
-  * **SHA-256 Book Tracking (`step_0`):** Already ingested PDFs are tracked in SQLite (`Book` table) and skipped on subsequent runs unless `--reset` is passed.
-  * **Incremental Vector & Match Updates (`step_3` & `step_4`):** Existing Chroma embeddings and `chroma_matches.db` entries are preserved across runs; only newly added books/sentences are embedded and matched.
-  * **Vocabulary & Checkpoint Persistence (`step_2` & `step_5`):** Freezes `corpus_dicts.pkl` once a `model.keras` checkpoint exists to preserve embedding indices across incremental book additions, and automatically resumes training via `train_state_tied.json`.
-  * **Import Safety & Clean Sessions:** Steps 0–5 execute pipeline logic only inside `if __name__ == "__main__":`, and SQLAlchemy sessions across the pipeline, batch generator, and chat lookup use context managers (`with get_session()`) to guarantee cleanup.
 
 ---
 
