@@ -23,7 +23,7 @@ QA_CHUNK_SIZE = 10
 QA_PAIRS_PER_CHUNK = 5
 QA_REQUEST_DELAY_SEC = 4.2
 QA_SAMPLE_RATIO = 0.2
-MAX_QA_PAIRS_PER_RUN = 5000  # Hartes Limit pro Durchlauf (None = unbegrenzt)
+MAX_QA_PAIRS_PER_RUN = 50000  # Hartes Limit pro Durchlauf (None = unbegrenzt)
 
 # --- Retrieval / Kontext-Mining ---
 TOP_K_CONTEXT = 3
