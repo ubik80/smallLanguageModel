@@ -67,6 +67,8 @@ class TiedOutputProjection(layers.Layer):
 
 
 class TransformerEncoderBlock(layers.Layer):
+    """Encoder-Block mit Pre-LayerNorm Architektur."""
+
     def __init__(self, embed_dim, num_heads, ff_dim, dropout=0.1, **kwargs):
         super().__init__(**kwargs)
         self.att = layers.MultiHeadAttention(
@@ -96,15 +98,20 @@ class TransformerEncoderBlock(layers.Layer):
 
     def call(self, inputs, training=False, mask=None):
         attn_mask = mask[:, tf.newaxis, :] if mask is not None else None
+
+        # 1. Self-Attention (Pre-LN)
+        norm1 = self.layernorm1(inputs)
         attn_output = self.att(
-            inputs, inputs, attention_mask=attn_mask, training=training
+            norm1, norm1, attention_mask=attn_mask, training=training
         )
         attn_output = self.dropout1(attn_output, training=training)
-        inputs_cast = tf.cast(inputs, attn_output.dtype)
-        out1 = self.layernorm1(inputs_cast + attn_output)
-        ffn_output = self.ffn(out1)
+        out1 = tf.cast(inputs, attn_output.dtype) + attn_output
+
+        # 2. Feed-Forward (Pre-LN)
+        norm2 = self.layernorm2(out1)
+        ffn_output = self.ffn(norm2)
         ffn_output = self.dropout2(ffn_output, training=training)
-        return self.layernorm2(tf.cast(out1, ffn_output.dtype) + ffn_output)
+        return tf.cast(out1, ffn_output.dtype) + ffn_output
 
     def get_config(self):
         config = super().get_config()
@@ -120,6 +127,8 @@ class TransformerEncoderBlock(layers.Layer):
 
 
 class TransformerDecoderBlock(layers.Layer):
+    """Decoder-Block mit Pre-LayerNorm Architektur."""
+
     def __init__(self, embed_dim, num_heads, ff_dim, dropout=0.1, **kwargs):
         super().__init__(**kwargs)
         self.self_att = layers.MultiHeadAttention(
@@ -155,27 +164,33 @@ class TransformerDecoderBlock(layers.Layer):
         super().build(input_shape)
 
     def call(self, inputs, enc_outputs, training=False, mask=None, enc_mask=None):
+        # 1. Masked Self-Attention (Pre-LN)
         self_mask = mask[:, tf.newaxis, :] if mask is not None else None
+        norm1 = self.layernorm1(inputs)
         attn1 = self.self_att(
-            inputs,
-            inputs,
+            norm1,
+            norm1,
             attention_mask=self_mask,
             use_causal_mask=True,
             training=training,
         )
         attn1 = self.dropout1(attn1, training=training)
-        out1 = self.layernorm1(tf.cast(inputs, attn1.dtype) + attn1)
+        out1 = tf.cast(inputs, attn1.dtype) + attn1
 
+        # 2. Cross-Attention (Pre-LN)
         cross_mask = enc_mask[:, tf.newaxis, :] if enc_mask is not None else None
+        norm2 = self.layernorm2(out1)
         attn2 = self.cross_att(
-            out1, enc_outputs, attention_mask=cross_mask, training=training
+            norm2, enc_outputs, attention_mask=cross_mask, training=training
         )
         attn2 = self.dropout2(attn2, training=training)
-        out2 = self.layernorm2(tf.cast(out1, attn2.dtype) + attn2)
+        out2 = tf.cast(out1, attn2.dtype) + attn2
 
-        ffn_output = self.ffn(out2)
+        # 3. Feed-Forward (Pre-LN)
+        norm3 = self.layernorm3(out2)
+        ffn_output = self.ffn(norm3)
         ffn_output = self.dropout3(ffn_output, training=training)
-        return self.layernorm3(tf.cast(out2, ffn_output.dtype) + ffn_output)
+        return tf.cast(out2, ffn_output.dtype) + ffn_output
 
     def get_config(self):
         config = super().get_config()

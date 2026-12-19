@@ -69,6 +69,9 @@ def build_model():
         )
         x_enc = encoder_block(x_enc, mask=enc_mask)
 
+    # Abschließende LayerNorm für Pre-LN Encoder-Ausgabe
+    x_enc = layers.LayerNormalization(epsilon=1e-6, name="enc_final_norm")(x_enc)
+
     dec_tok = shared_token_emb(dec_inputs)
     dec_mask = shared_token_emb.compute_mask(dec_inputs)
     x_dec = dec_pos_enc(dec_tok)
@@ -82,6 +85,9 @@ def build_model():
             name=f"dec_block_{layer_index}",
         )
         x_dec = decoder_block(x_dec, x_enc, mask=dec_mask, enc_mask=enc_mask)
+
+    # Abschließende LayerNorm vor der Projektion auf das Vokabular
+    x_dec = layers.LayerNormalization(epsilon=1e-6, name="dec_final_norm")(x_dec)
 
     outputs = TiedOutputProjection(shared_token_emb, name="logits")(x_dec)
     return keras.Model(inputs=[enc_inputs, dec_inputs], outputs=outputs)
