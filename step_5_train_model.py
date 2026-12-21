@@ -1,7 +1,5 @@
 import os
 
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
-
 import json
 
 import tensorflow as tf
@@ -36,17 +34,14 @@ from transformer_layers import (
     TransformerEncoderBlock,
 )
 
-keras.mixed_precision.set_global_policy("mixed_bfloat16")
-
-_, _, VOCAB_SIZE = load_vocab()
-
 
 def build_model():
+    _, _, vocab_size = load_vocab()
     enc_inputs = keras.Input(shape=(MAX_ENC_LEN,), dtype="int32", name="encoder_inputs")
     dec_inputs = keras.Input(shape=(MAX_DEC_LEN,), dtype="int32", name="decoder_inputs")
 
     shared_token_emb = layers.Embedding(
-        input_dim=VOCAB_SIZE,
+        input_dim=vocab_size,
         output_dim=EMBED_DIM,
         mask_zero=True,
         name="shared_token_embedding",
@@ -104,6 +99,7 @@ def masked_accuracy(y_true, y_pred):
 
 
 if __name__ == "__main__":
+    keras.mixed_precision.set_global_policy("mixed_bfloat16")
     start_epoch = 0
     if os.path.exists(MODEL_PATH):
         print(f"Vorhandenes Modell '{MODEL_PATH}' gefunden – lade Gewichte...")
