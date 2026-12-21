@@ -1,7 +1,8 @@
 import os
+from functools import lru_cache
 
 from sqlalchemy import Integer, String, create_engine
-from sqlalchemy.orm import declarative_base, mapped_column, sessionmaker
+from sqlalchemy.orm import Session, declarative_base, mapped_column, sessionmaker
 
 from constants import DB_DIR
 
@@ -39,9 +40,13 @@ class QAPair(Base):
     answer = mapped_column(String(500))
 
 
-def get_sqlite_session(db_name):
+@lru_cache(maxsize=None)
+def _get_session_factory(db_name: str) -> sessionmaker[Session]:
     os.makedirs(DB_DIR, exist_ok=True)
     engine = create_engine(f"sqlite:///{DB_DIR}/{db_name}.db")
     Base.metadata.create_all(engine)
-    session_factory = sessionmaker(bind=engine)
-    return session_factory()
+    return sessionmaker(bind=engine)
+
+
+def get_sqlite_session(db_name: str) -> Session:
+    return _get_session_factory(db_name)()

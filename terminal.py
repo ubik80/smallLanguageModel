@@ -1,6 +1,7 @@
+import os
 from collections import deque
 from dataclasses import dataclass
-import os
+from typing import Callable
 
 import chromadb
 import numpy as np
@@ -25,13 +26,7 @@ from text_utils import (
     load_vocab,
     normalize_text,
 )
-from transformer_layers import (
-    CUSTOM_OBJECTS,
-    PositionalEncoding,
-    TiedOutputProjection,
-    TransformerDecoderBlock,
-    TransformerEncoderBlock,
-)
+from transformer_layers import CUSTOM_OBJECTS
 
 
 @dataclass
@@ -45,14 +40,23 @@ class ChatRuntime:
     sep_id: int
     model: tf.keras.Model
     collection: chromadb.Collection
-    predict_step: callable
+    predict_step: Callable[[tf.Tensor, tf.Tensor], tf.Tensor]
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    handled: bool
+    should_exit: bool
+    debug_mode: bool
 
 
 def get_custom_objects() -> dict:
     return CUSTOM_OBJECTS
 
 
-def build_predict_fn(model: tf.keras.Model):
+def build_predict_fn(
+    model: tf.keras.Model,
+) -> Callable[[tf.Tensor, tf.Tensor], tf.Tensor]:
     @tf.function(
         input_signature=[
             tf.TensorSpec(shape=[1, MAX_ENC_LEN], dtype=tf.int32),
@@ -65,7 +69,9 @@ def build_predict_fn(model: tf.keras.Model):
     return predict_step
 
 
-def load_model_and_stepper() -> tuple[tf.keras.Model, callable]:
+def load_model_and_stepper() -> tuple[
+    tf.keras.Model, Callable[[tf.Tensor, tf.Tensor], tf.Tensor]
+]:
     if not os.path.exists(MODEL_PATH):
         raise FileNotFoundError(
             f"Modell '{MODEL_PATH}' nicht gefunden. Bitte zuerst step_5_train_model.py ausführen."
@@ -259,9 +265,7 @@ def print_debug_info(
     print("--------------------\n")
 
 
-def main():
-    print("Lade Chat-Runtime (Vokabular, Modell & ChromaDB)...")
-    runtime = load_chat_runtime()
+def print_ready_message(runtime: ChatRuntime) -> None:
     print(
         f"Bereit! Vokabular: {len(runtime.tkn_to_idx)} Tokens | "
         f"ChromaDB Einträge: {runtime.collection.count()}"
@@ -271,69 +275,101 @@ def main():
         "/reset (Historie löschen), exit\n"
     )
 
+
+def read_user_input() -> str | None:
+    try:
+        return input("Du: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nChat beendet.")
+        return None
+
+
+def handle_command(
+    user_input: str,
+    runtime: ChatRuntime,
+    history: deque[str],
+    debug_mode: bool,
+) -> CommandResult:
+    command = user_input.lower()
+
+    if command in ("exit", "quit"):
+        print("Chat beendet.")
+        return CommandResult(handled=True, should_exit=True, debug_mode=debug_mode)
+
+    if command == "/debug":
+        debug_mode = not debug_mode
+        state = "AN" if debug_mode else "AUS"
+        print(f"[System] Debug-Modus ist jetzt {state}.\n")
+        return CommandResult(handled=True, should_exit=False, debug_mode=debug_mode)
+
+    if command == "/reset":
+        history.clear()
+        print("[System] Gesprächsverlauf gelöscht.\n")
+        return CommandResult(handled=True, should_exit=False, debug_mode=debug_mode)
+
+    if command == "/reload":
+        try:
+            print("[System] Lade aktuellen Modell-Checkpoint neu...")
+            runtime.model, runtime.predict_step = load_model_and_stepper()
+            print("[System] Modell erfolgreich aktualisiert!\n")
+        except Exception as error:
+            print(f"[Fehler] Konnte Modell nicht neu laden: {error}\n")
+        return CommandResult(handled=True, should_exit=False, debug_mode=debug_mode)
+
+    return CommandResult(handled=False, should_exit=False, debug_mode=debug_mode)
+
+
+def process_chat_turn(
+    user_input: str,
+    runtime: ChatRuntime,
+    history: deque[str],
+    debug_mode: bool,
+) -> None:
+    rag_query = " ".join([*history, user_input])
+    docs, distances = retrieve_context(runtime, rag_query)
+    context_text = " ".join(docs)
+
+    enc_ids = build_encoder_sequence(
+        current_text=user_input,
+        context_text=context_text,
+        tkn_to_idx=runtime.tkn_to_idx,
+        max_enc_len=MAX_ENC_LEN,
+    )
+
+    response_text, response_ids = generate_response(runtime, enc_ids)
+    response_text = response_text or "..."
+    print(f"Bot: {response_text}\n")
+
+    if debug_mode:
+        print_debug_info(runtime, docs, distances, enc_ids, response_ids)
+
+    history.extend((user_input, response_text))
+
+
+def main() -> None:
+    print("Lade Chat-Runtime (Vokabular, Modell & ChromaDB)...")
+    runtime = load_chat_runtime()
+    print_ready_message(runtime)
+
     debug_mode = False
     history = deque(maxlen=MAX_HISTORY_TURNS * 2)
 
     while True:
-        try:
-            user_input = input("Du: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nChat beendet.")
+        user_input = read_user_input()
+        if user_input is None:
             break
 
         if not user_input:
             continue
 
-        cmd = user_input.lower()
-        if cmd in ("exit", "quit"):
-            print("Chat beendet.")
+        result = handle_command(user_input, runtime, history, debug_mode)
+        debug_mode = result.debug_mode
+        if result.should_exit:
             break
-
-        if cmd == "/debug":
-            debug_mode = not debug_mode
-            print(f"[System] Debug-Modus ist jetzt {'AN' if debug_mode else 'AUS'}.\n")
+        if result.handled:
             continue
 
-        if cmd == "/reset":
-            history.clear()
-            print("[System] Gesprächsverlauf gelöscht.\n")
-            continue
-
-        if cmd == "/reload":
-            try:
-                print("[System] Lade aktuellen Modell-Checkpoint neu...")
-                model, predict_step = load_model_and_stepper()
-                runtime.model = model
-                runtime.predict_step = predict_step
-                print("[System] Modell erfolgreich aktualisiert!\n")
-            except Exception as e:
-                print(f"[Fehler] Konnte Modell nicht neu laden: {e}\n")
-            continue
-
-        # RAG-Kontext aus aktueller Eingabe + letzter Historie abrufen
-        rag_query = " ".join([*history, user_input])
-        docs, distances = retrieve_context(runtime, rag_query)
-        context_str = " ".join(docs)
-
-        # Encoder-Sequenz exakt wie im Training aufbauen
-        enc_ids = build_encoder_sequence(
-            current_text=user_input,
-            context_text=context_str,
-            tkn_to_idx=runtime.tkn_to_idx,
-            max_enc_len=MAX_ENC_LEN,
-        )
-
-        response_text, resp_ids = generate_response(runtime, enc_ids)
-        if not response_text:
-            response_text = "..."
-
-        print(f"Bot: {response_text}\n")
-
-        if debug_mode:
-            print_debug_info(runtime, docs, distances, enc_ids, resp_ids)
-
-        history.append(user_input)
-        history.append(response_text)
+        process_chat_turn(user_input, runtime, history, debug_mode)
 
 
 if __name__ == "__main__":
