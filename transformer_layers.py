@@ -71,6 +71,7 @@ class TransformerEncoderBlock(layers.Layer):
 
     def __init__(self, embed_dim, num_heads, ff_dim, dropout=0.1, **kwargs):
         super().__init__(**kwargs)
+        self.supports_masking = True
         self.att = layers.MultiHeadAttention(
             num_heads=num_heads, key_dim=embed_dim // num_heads, dropout=dropout
         )
@@ -80,8 +81,8 @@ class TransformerEncoderBlock(layers.Layer):
                 layers.Dense(embed_dim),
             ]
         )
-        self.layernorm1 = layers.LayerNormalization(epsilon=1e-6)
-        self.layernorm2 = layers.LayerNormalization(epsilon=1e-6)
+        self.layernorm1 = layers.LayerNormalization(epsilon=1e-6, dtype="float32")
+        self.layernorm2 = layers.LayerNormalization(epsilon=1e-6, dtype="float32")
         self.dropout1 = layers.Dropout(dropout)
         self.dropout2 = layers.Dropout(dropout)
         self.embed_dim = embed_dim
@@ -131,6 +132,7 @@ class TransformerDecoderBlock(layers.Layer):
 
     def __init__(self, embed_dim, num_heads, ff_dim, dropout=0.1, **kwargs):
         super().__init__(**kwargs)
+        self.supports_masking = True
         self.self_att = layers.MultiHeadAttention(
             num_heads=num_heads, key_dim=embed_dim // num_heads, dropout=dropout
         )
@@ -143,9 +145,9 @@ class TransformerDecoderBlock(layers.Layer):
                 layers.Dense(embed_dim),
             ]
         )
-        self.layernorm1 = layers.LayerNormalization(epsilon=1e-6)
-        self.layernorm2 = layers.LayerNormalization(epsilon=1e-6)
-        self.layernorm3 = layers.LayerNormalization(epsilon=1e-6)
+        self.layernorm1 = layers.LayerNormalization(epsilon=1e-6, dtype="float32")
+        self.layernorm2 = layers.LayerNormalization(epsilon=1e-6, dtype="float32")
+        self.layernorm3 = layers.LayerNormalization(epsilon=1e-6, dtype="float32")
         self.dropout1 = layers.Dropout(dropout)
         self.dropout2 = layers.Dropout(dropout)
         self.dropout3 = layers.Dropout(dropout)
