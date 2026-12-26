@@ -22,7 +22,7 @@ GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
 QA_CHUNK_SIZE = 10
 QA_PAIRS_PER_CHUNK = 5
 QA_REQUEST_DELAY_SEC = 4.2
-QA_SAMPLE_RATIO = 0.2
+QA_SAMPLE_RATIO = 0.3
 MAX_QA_PAIRS_PER_RUN = 50000  # Hartes Limit pro Durchlauf (None = unbegrenzt)
 
 # --- Retrieval / Kontext-Mining ---
